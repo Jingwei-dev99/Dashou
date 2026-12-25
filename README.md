@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Jingwei-dev99/MiniSkydive-Jev/refs/heads/main/assets/dashou-hero.svg" width="100%" alt="搭手 Dashou · 你开口，它动手。">
+  <img src="https://raw.githubusercontent.com/Jingwei-dev99/Dashou/refs/heads/main/assets/dashou-hero.svg" width="100%" alt="搭手 Dashou · 你开口，它动手。">
 </p>
 
 <p align="center">
@@ -11,7 +11,7 @@
   <a href="#在你的-mac-上试试"><strong>安装搭手</strong></a> ·
   <a href="README.zh-CN.md">开发与测试</a> ·
   <a href="docs/onejev.zh-CN.md">模型与隐私设置</a> ·
-  <a href="https://github.com/Jingwei-dev99/MiniSkydive-Jev/issues">反馈问题</a>
+  <a href="https://github.com/Jingwei-dev99/Dashou/issues">反馈问题</a>
 </p>
 
 ## 一句「帮我约个时间」，从查日历到写好回信
@@ -64,7 +64,7 @@
 
 适用于 **Apple Silicon Mac · macOS 15 或更新版本**。这是源码版，安装后请保留项目目录。首次联网下载约 1.9 GB 模型，另需 Python 和编译依赖。
 
-1. [下载源码 ZIP](https://github.com/Jingwei-dev99/MiniSkydive-Jev/archive/refs/heads/main.zip)，解压到主目录下准备长期保留的位置。
+1. [下载源码 ZIP](https://github.com/Jingwei-dev99/Dashou/archive/refs/heads/main.zip)，解压到主目录下准备长期保留的位置。
 2. 双击 **`Install-Dashou.command`**，或在项目目录运行 `bash Install-Dashou.command`。脚本会准备运行环境、OneJev 和语音模型，在登录钥匙串创建或复用本机签名，再编译安装。若提示缺少开发工具，在终端运行 `xcode-select --install`，装好后重试。
 3. 在 Finder 按 `⌘⇧G`，输入 `~/Applications`，打开 **搭手**。按需授权屏幕录制、辅助功能和麦克风，在设置中选择 **Local** 语音识别，并配置支持图片输入的模型服务。
 

@@ -1,6 +1,6 @@
 # 搭手（Dashou）连续语音与本地交互优化方案
 
-**状态：语音默认 enforce，OneJev `decide()` 统一门禁** · 2026-12-25 · 优化前基线：[e8c0534](https://github.com/Jingwei-dev99/MiniSkydive-Jev/commit/e8c0534caefa9308bfe81e2ab2a9dc672458b0ab)
+**状态：语音默认 enforce，OneJev `decide()` 统一门禁** · 2026-12-25 · 优化前基线：[e8c0534](https://github.com/Jingwei-dev99/Dashou/commit/e8c0534caefa9308bfe81e2ab2a9dc672458b0ab)
 
 适用范围：Apple Silicon Mac、搭手桌面版、Local 语音识别、HTTP 模型路径。当前安装、配置和实测方法见 [OneJev 使用说明](onejev.zh-CN.md)。下文第 1–7 节保留设计与验收标准，实际进度见第 8 节。验收目标不等于已实现的性能。
 
