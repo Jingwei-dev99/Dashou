@@ -31,7 +31,7 @@ from ..actions.executor import (
     normalize_device_target,
 )
 from ..actions.parser import LineActionParser, match_instant_partial_prep, match_instant_request, parse_action_line
-from ..audio.asr import FastASR, make_asr
+from ..audio.asr import LOCAL_ASR_NAMES, FastASR, make_asr
 from ..audio.vad import StreamingVAD, make_vad
 from ..config import AppConfig
 from ..context.history_store import HistoryStore, parse_recall_directive
@@ -58,6 +58,8 @@ def _say(text: str) -> ActionCommand:
 
 
 def _local_command(route: Route, goal: str) -> ActionCommand | None:
+    if route == Route.CLEAR:
+        return ActionCommand("clear", {}, "clear")
     if route in (Route.PAGE_UP, Route.PAGE_DOWN):
         return ActionCommand("press", {"keys": [route.value]}, f"press {route.value}")
     if route == Route.CLOCK:
@@ -147,6 +149,10 @@ class SkyDiveRuntime:
     @property
     def session_id(self) -> str:
         return self.history.session_id
+
+    @property
+    def instant_shortcuts(self) -> bool:
+        return self.cfg.agent.instant_shortcuts and not self.cfg.agent.onejev_port and self.router is None
 
     @property
     def is_idle(self) -> bool:
@@ -313,7 +319,7 @@ class SkyDiveRuntime:
             "vad_backend": self.vad.backend_name,
             "asr_mode": self.cfg.asr.mode,
             "asr_endpoint": self.cfg.asr.endpoint,
-            "asr_model": self.cfg.asr.model,
+            "asr_model": self.asr.name if getattr(self.asr, "name", "") in LOCAL_ASR_NAMES else self.cfg.asr.model,
             "dry_run": self.cfg.agent.dry_run,
             "auto_capture_screen": self.cfg.agent.auto_capture_screen,
             "device_target": normalize_device_target(self.cfg.agent.device_target),
@@ -670,7 +676,7 @@ class SkyDiveRuntime:
         # 1. Immediate overlay clear or app/site open.
         instant_cmd = (
             match_instant_partial_prep(text, target=self._resolved_target())
-            if allow_instant_match
+            if self.instant_shortcuts and allow_instant_match
             else None
         )
         if instant_cmd is not None:
@@ -930,9 +936,9 @@ class SkyDiveRuntime:
         change_ratio: float = 0.0,
         early_partial: bool = False,
     ) -> dict[str, Any]:
-        instant_cmd = None if proactive_watch or early_partial else match_instant_request(
-            goal, target=self._resolved_target()
-        )
+        instant_cmd = None
+        if self.instant_shortcuts and not proactive_watch and not early_partial:
+            instant_cmd = match_instant_request(goal, target=self._resolved_target())
         router = self.router if (
             not proactive_watch and not early_partial and not self._active_watch_items
             and source in ("text", "voice") and not instant_cmd
@@ -943,7 +949,7 @@ class SkyDiveRuntime:
             instant_cmd = _local_command(route, goal)
         text_only = route == Route.TEXT
         single_turn = bool(instant_cmd) or text_only
-        partial_verbs = {"say", "noop"} if self.router else _EARLY_PARTIAL_SAFE_VERBS
+        partial_verbs = _EARLY_PARTIAL_SAFE_VERBS if self.instant_shortcuts else {"say", "noop"}
         if not single_turn and not self._server_len_checked:
             self._server_len_checked = True
             if hasattr(self.llm, "detect_max_model_len"):
@@ -1066,7 +1072,7 @@ class SkyDiveRuntime:
                     pin_turn = False
                     partial_instruction = (
                         'Inspect only. Reply with `say "..."` or `noop`. Do not perform desktop actions.'
-                        if self.router else
+                        if not self.instant_shortcuts else
                         'If warranted, emit ONE safe action (`say "..."`, `open_app`, `open_url`, `scroll`, `click`).'
                     )
                     fast_user_text = (

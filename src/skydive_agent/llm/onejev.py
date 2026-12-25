@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from enum import StrEnum
 
@@ -17,58 +16,49 @@ class Route(StrEnum):
     TEXT = "text"
     PAGE_UP = "pageup"
     PAGE_DOWN = "pagedown"
+    CLEAR = "clear"
     CLOCK = "clock"
     DATE = "date"
 
 
-_SCROLL = re.compile(
-    r"(?:请你?)?(?:帮我|给我)?(?:把)?(?:当前)?(?:页面|网页|屏幕|这一页|这个页面)?(?:再|继续)?"
-    r"(?:往|向)([上下])(?:翻|滑动?|滚动?)(?:一页|一屏|一下|一整页)?(?:吧|好吗|可以吗)?"
-    r"|(?:please |can you )?scroll (?:the |this )?(?:page |screen )?(up|down)(?: one page| a page)?",
-    re.I,
-)
-_CLOCK = re.compile(r"(?:请问|告诉我)?现在(?:是)?(?:几点(?:钟|了)?|什么时间)|what time is it(?: now)?", re.I)
-_DATE = re.compile(r"(?:请问|告诉我)?今天(?:是)?(?:几月几[号日]|几号|星期几|周几)|what(?:'s| is) (?:the date today|today's date)", re.I)
-_QUESTION = re.compile(
-    r"(?:请问|请|帮我)?(?:什么是|解释|介绍|为什么|怎么|如何|谁是|讲讲|简述)|"
-    r"(?:what|how|why|who|when|explain|describe|define)\b", re.I,
-)
-_CONTEXT = re.compile(
-    r"这|那|它|刚才|之前|上面|下面|当前|屏幕|截图|图片|画面|窗口|页面|网页|按钮|报错|选中|文件|"
-    r"搜索|查一下|帮我把|操作|"
-    r"\b(?:this|that|it|these|those|my|previous|current|above|below|screen|image|page|window|file|"
-    r"search)\b", re.I,
-)
-_ACTION = re.compile(
-    r"点击|打开|关闭|按下|翻页|滚动|[上下]滑|输入|填写|删除|发送|付款|购买|授权|允许|同意|批准|确认|提交|安装|"
-    r"提醒|盯着|监[控视]|一旦|之后|然后|接着|再帮|并[且帮]|"
-    r"\b(?:click|open|close|press|scroll|type|delete|send|pay|buy|allow|approve|confirm|submit|"
-    r"install|remind|watch|monitor|then|after)\b", re.I,
-)
-
-
-def _candidate(text: str, target: str) -> Route:
-    if not text or len(text) > 180 or "\n" in text:
-        return Route.VISION
-    phrase = text.strip().rstrip("。.!！?？")
-    if _CLOCK.fullmatch(phrase):
-        return Route.CLOCK
-    if _DATE.fullmatch(phrase):
-        return Route.DATE
-    if target == "macos" and not text.endswith(("?", "？")) and (m := _SCROLL.fullmatch(phrase)):
-        return Route.PAGE_UP if m[1] == "上" or (m[2] or "").lower() == "up" else Route.PAGE_DOWN
-    if _QUESTION.match(phrase) and not _CONTEXT.search(phrase) and not _ACTION.search(phrase):
-        return Route.TEXT
-    return Route.VISION
-
-
-_CHECKS = {
-    Route.PAGE_UP: "The user only asks to scroll UP one screen in the active window.",
-    Route.PAGE_DOWN: "The user only asks to scroll DOWN one screen in the active window.",
-    Route.CLOCK: "The user only asks for the current local time.",
-    Route.DATE: "The user only asks for today's local date or weekday.",
-    Route.TEXT: "A complete standalone general knowledge question. No screen, history, tools or actions needed.",
+# All inputs get the same options. Never infer the candidate from the user's words.
+_INTENTS = {
+    "pageup": "向上滑动或往上滚动一次，翻到上一屏。",
+    "pagedown": "向下滑动或往下滚动一次，翻到下一屏。",
+    "clear": "仅清除助手绘制的临时标记、画笔或涂鸦。",
+    "clock": "仅询问本地当前时间。",
+    "date": "仅询问今天日期或星期。",
+    "text": "独立知识问答或概念解释，无需访问画面、历史、实时数据或执行操作。",
+    "vision": "依赖上下文、查看屏幕或需要读取界面显示的信息。",
+    "complex": "多次、多页、滚到指定位置、需要看具体内容、多个步骤或条件。",
+    "deny": "用户不希望执行、禁止、假设、引用他人话语。",
+    "other": "其他任务、含糊或不完整。",
 }
+_ROUTE_QUESTIONS = {
+    "route": {
+        "type": "choice",
+        "instructions": "用户正在用语音控制电脑。根据整句话选择意图。单独的滑动或继续滚动默认为一屏，含否定、条件或附加要求的不能执行快捷动作。",
+        "criteria": _INTENTS,
+    },
+    "veto": {
+        "type": "noul",
+        "instructions": "是否应该避免把这句话当成简单的单步操作？",
+        "criteria": {
+            "true": "否定、询问、假设、举例、多步、多页、带有目标内容或其他条件。",
+            "false": "直接要求单次操作，包括继续执行一次相同操作，不包含其他任务。",
+        },
+    },
+}
+_ACTION_ROUTES = {Route.PAGE_UP, Route.PAGE_DOWN, Route.CLEAR}
+_ROUTES = {route.value: route for route in Route}
+_VETO_THRESHOLD = 0.30
+_REQUEST_ERRORS = (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError)
+
+
+def _score(value: object) -> float:
+    if type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ValueError("Invalid OneJev score")
+    return float(value)
 
 
 class OneJevGate:
@@ -104,7 +94,7 @@ class OneJevGate:
         }
         return max(await self._scores(payload, images=1, timeout=self._timeout))
 
-    async def _scores(self, payload: dict, *, images: int, timeout: float) -> list[float]:
+    async def _request(self, payload: dict, *, images: int, timeout: float) -> dict:
         async with asyncio.timeout(timeout):
             response = await self._client.post(self._url, json=payload)
             response.raise_for_status()
@@ -112,10 +102,11 @@ class OneJevGate:
         count = data["qev"]["media"]["images"]
         if type(count) is not int or count != images:
             raise ValueError("Unexpected number of OneJev images")
-        scores = [data["answers"][key]["noul"] for key in payload["questions"]]
-        if any(type(s) not in (int, float) or not 0 <= s <= 1 for s in scores):
-            raise ValueError("Invalid OneJev score")
-        return scores
+        return data["answers"]
+
+    async def _scores(self, payload: dict, *, images: int, timeout: float) -> list[float]:
+        answers = await self._request(payload, images=images, timeout=timeout)
+        return [_score(answers[key]["noul"]) for key in payload["questions"]]
 
     async def _confirm(self, name: str, condition: str, **state: str) -> bool:
         payload = {
@@ -128,7 +119,7 @@ class OneJevGate:
         start = time.monotonic()
         try:
             score, = await self._scores(payload, images=0, timeout=self._route_timeout)
-        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+        except _REQUEST_ERRORS as exc:
             print(f"[OneJev route] check={name} fallback={type(exc).__name__}", flush=True)
             return False
         elapsed = time.monotonic() - start
@@ -137,23 +128,46 @@ class OneJevGate:
         return accept
 
     async def route(self, text: str, *, target: str) -> Route:
-        candidate = _candidate(text, target)
-        if candidate != Route.VISION and await self._confirm(candidate, _CHECKS[candidate], utterance=text):
-            return candidate
-        return Route.VISION
+        if not text.strip() or len(text) > 2048:
+            return Route.VISION
+        start = time.monotonic()
+        try:
+            answers = await self._request(
+                {"state": {"utterance": text}, "questions": _ROUTE_QUESTIONS},
+                images=0, timeout=self._route_timeout,
+            )
+            result = answers["route"]
+            label = result["choice"]
+            confidence = _score(result["confidence"])
+            veto = _score(answers["veto"]["noul"])
+            probs = result["probabilities"]
+            if (result["type"] != "choice" or answers["veto"]["type"] != "noul"
+                    or label not in _INTENTS or not isinstance(probs, dict) or probs.keys() != _INTENTS.keys()
+                    or abs(sum(_score(p) for p in probs.values()) - 1) > 1e-5
+                    or probs[label] != max(probs.values()) or probs[label] < confidence):
+                raise ValueError("Invalid OneJev choice")
+        except _REQUEST_ERRORS as exc:
+            print(f"[OneJev route] fallback={type(exc).__name__}", flush=True)
+            return Route.VISION
+        elapsed = time.monotonic() - start
+        route = _ROUTES.get(label, Route.VISION)
+        if (elapsed > self._route_timeout or confidence < self._threshold
+                or (route in _ACTION_ROUTES and (target != "macos" or veto >= _VETO_THRESHOLD))):
+            route = Route.VISION
+        print(f"[OneJev route] intent={label} confidence={confidence:.3f} veto={veto:.3f} "
+              f"ms={elapsed*1000:.1f} route={route}", flush=True)
+        return route
 
     async def ready_for_partial(self, text: str, *, target: str) -> bool:
-        if (len(text) > 180 or _candidate(text, target) != Route.VISION or _ACTION.search(text)
-                or re.search(r"(?:[的把和在给到]|这个|那个|\b(?:the|a|to|and|of|on))[\s.。,…]*$", text, re.I)):
+        if not text.strip() or len(text) > 180:
             return False
         return await self._confirm(
-            "partial", "A complete, unambiguous request to inspect the current screen now. "
-            "All required details are present.", utterance=text,
+            "partial", "A complete read-only question about visible screen content. "
+            "No action, negation, missing detail, future step or standalone knowledge question.", utterance=text,
         )
 
     async def answer_complete(self, text: str, answer: str) -> bool:
-        if (not answer.strip() or len(answer) > 600 or len(text) > 180 or _ACTION.search(text)
-                or not (_QUESTION.match(text) or text.endswith(("?", "？")) or re.search(r"多少|什么|几[个元]|吗", text))):
+        if not text.strip() or not answer.strip() or len(answer) > 600 or len(text) > 180:
             return False
         return await self._confirm(
             "finish", "A single read-only question has been directly answered. "

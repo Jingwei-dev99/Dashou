@@ -2,7 +2,7 @@
 
 Connects the native macOS Swift App shell (ScreenCaptureKit + MicStreamer + native
 Quartz/AX Executor + floating Buddy/HUD overlay) directly to `SkyDiveRuntime`:
-  - Incoming 24 kHz PCM16 audio -> local Silero ONNX VAD -> OpenAI-compatible Qwen3-ASR-1.7B HTTP
+  - Incoming 24 kHz PCM16 audio -> local Silero ONNX VAD -> configured ASR
   - Incoming JPEG screen frames -> live memory + timestamped `history.txt` / `frames/`
   - Outgoing fast no-CoT actions -> translated from 0..1000 grid to frame pixels and
     dispatched immediately line-by-line via `computer.commands` to the macOS App
@@ -38,6 +38,8 @@ from ..actions.executor import (
 )
 from ..actions.parser import match_instant_clear, match_instant_partial_prep, match_instant_request
 from ..agent.runtime import SkyDiveRuntime, _OVERLAY_VERBS
+from ..audio.asr import LOCAL_ASR_NAMES, ASREvent
+from ..audio.vad import SileroVAD, VADEvent
 from ..context.history_store import HistoryStore
 from ..llm.onejev import OneJevGate
 from ..llm.realtime_bridge import RealtimeSessionBridge, resolve_realtime_provider
@@ -72,6 +74,23 @@ def _is_incomplete_partial_prefix(text: str) -> bool:
     """Filter bare greetings/lead-ins during mid-speech partial ASR so they don't waste LLM calls."""
     compact = re.sub(r"[\s。，！？,.!?…~～、]+", "", text or "")
     return compact in _INCOMPLETE_PARTIAL_PREFIXES
+
+
+def speech_endpoint_ms(text: str, default_ms: int, *, target: str, instant_shortcuts: bool = True) -> int:
+    """Adjust the current pause only. Punctuation alone is unreliable on short ASR clips."""
+    phrase = text.strip().rstrip("，。！？,.!?…~～、 ")
+    if phrase in {"停", "停止", "暂停", "取消", "停下"} or (
+        instant_shortcuts and match_instant_request(phrase, target=target)
+    ):
+        return min(default_ms, 320)
+    # Isolated one- or two-syllable fragments are often misheard. Keep the audio
+    # (including a possible negation) for re-decoding with its following object.
+    short_fragment = re.fullmatch(r"[\u4e00-\u9fff]{1,2}", phrase)
+    if short_fragment or _is_incomplete_partial_prefix(phrase) or re.search(
+        r"(?:不要|别|先别|不许|然后|以及|接下来|我想知道|告诉我|帮我|请把|的|把|和|或者|如果|但是|还有)$", phrase
+    ):
+        return max(default_ms, 864)
+    return default_ms
 
 
 def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int) -> bytes:
@@ -564,6 +583,8 @@ class SkydiveAppSession:
         self._ptt_audio = bytearray()
         self._audio_logged_nonzero: bool = False
         self._asr_tasks: set[asyncio.Task[Any]] = set()
+        self._final_asr_lock = asyncio.Lock()
+        self._pause_result: tuple[int, ASREvent] | None = None
         self._asr_in_flight: int = 0
         self._utterance_gen: int = 0
         self._speech_cancel_gen: int = 0
@@ -682,6 +703,7 @@ class SkydiveAppSession:
                 on_task_open=_open_rt_task,
                 on_task_close=_close_rt_task,
                 pcm24_to_16k=lambda pcm: resample_pcm16(pcm, 24000, 16000),
+                instant_shortcuts=self.runtime.instant_shortcuts,
             )
         return self._realtime
 
@@ -1005,11 +1027,11 @@ class SkydiveAppSession:
         self._cancel_onejev()
         self._watch_paused_by_escape = False
         self._consecutive_watch_noops = 0
-        instant = match_instant_request(goal, target=self._resolved_target())
+        instant = self.runtime.instant_shortcuts and match_instant_request(goal, target=self._resolved_target())
         # If an early-action preparatory step from THIS utterance is nearly done, let it land cleanly
         # (up to 0.6s) so its newly opened app/frame is ready for the final utterance.
         if (
-            not instant
+            self.runtime.instant_shortcuts and not instant
             and self.runtime._state == "early_acting"
             and self.runtime._active_task is not None
             and not self.runtime._active_task.done()
@@ -1029,7 +1051,7 @@ class SkydiveAppSession:
         await self._close_active_tasks("stopped", outcome="superseded", reason="superseded_by_new_input")
         # Never wipe ink that was JUST drawn mid-speech during this exact same voice utterance!
         keep_utterance_ink = (source == "voice" and self._utterance_emitted_ink)
-        if self._has_emitted_ink and not keep_utterance_ink and not match_instant_clear(goal):
+        if self.runtime.instant_shortcuts and self._has_emitted_ink and not keep_utterance_ink and not match_instant_clear(goal):
             await self.emit("ink.draw", shape="clear", params={})
         self._utterance_emitted_ink = False
         # Only wait for App ScreenCaptureKit frame on non-macOS or dry-run; on macOS live drive,
@@ -1071,10 +1093,43 @@ class SkydiveAppSession:
         self._speech_cancel_gen += 1
         self._utterance_gen += 1
         self._cancel_partial_asr()
+        self._pause_result = None
         self._ptt_audio.clear()
         self.runtime.vad.reset()
         for task in self._asr_tasks | self._early_dispatch_tasks:
             task.cancel()
+
+    def _preview_pause(self, event: VADEvent) -> None:
+        """Decode locally during silence, with no speculative action or additional remote ASR."""
+        vad = self.runtime.vad
+        if not isinstance(vad, SileroVAD) or getattr(self.runtime.asr, "name", "") not in LOCAL_ASR_NAMES:
+            return
+        self._cancel_partial_asr()
+        self._pause_result = None
+        gen = self._utterance_gen
+
+        async def preview() -> None:
+            try:
+                if getattr(self.runtime.asr, "name", "") not in LOCAL_ASR_NAMES:
+                    return  # The user may have changed providers since the task was queued.
+                result = await self.runtime.asr.transcribe(event.pcm, vad.cfg.sample_rate)
+                if gen != self._utterance_gen or not result.text.strip() or _is_voice_filler(result.text):
+                    return
+                wait_ms = speech_endpoint_ms(
+                    result.text, vad.cfg.hangover_ms, target=self._resolved_target(),
+                    instant_shortcuts=self.runtime.instant_shortcuts,
+                )
+                if not vad.set_pause_endpoint(event.pause_id, wait_ms):
+                    return
+                self._pause_result = event.pause_id, result
+                if vad.cfg.streaming_partial and result.text != self._last_partial_text:
+                    self._last_partial_text = result.text
+                    await self.emit("live.transcript", role="user", text=result.text, final=False)
+            except Exception as exc:
+                # Keep the full PCM for a normal final decode on failure.
+                print(f"[ASR PAUSE] fallback={type(exc).__name__}", flush=True)
+
+        self._partial_asr_task = asyncio.create_task(preview())
 
     def _spawn_partial_asr_job(self, pcm16k: bytes, gen: int) -> None:
         if self._partial_asr_task is not None and not self._partial_asr_task.done():
@@ -1084,7 +1139,7 @@ class SkydiveAppSession:
 
         async def _run_partial() -> None:
             try:
-                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                asr_ev = await self.runtime.asr.transcribe(pcm16k, self.runtime.cfg.vad.sample_rate)
                 if gen != self._utterance_gen or not self.runtime.vad.in_speech:
                     return
                 partial = asr_ev.text.strip()
@@ -1096,18 +1151,22 @@ class SkydiveAppSession:
 
                 cleaned_len = len(partial.strip("。，！？,.!?…~～、 "))
                 cfg_a = self.runtime.cfg.agent
-                # A direction may be followed by a condition. Wait for final ASR
-                # instead of dispatching a speculative scroll and then a second page.
-                instant = match_instant_request(partial, target=self._resolved_target())
-                if instant and instant.verb == "press":
+                has_instant = False
+                if self.runtime.instant_shortcuts:
+                    if re.search(r"不要|先别|别再|不许|不用|禁止|取消|不想|别打开|别点|别帮我", partial):
+                        return
+                    instant = match_instant_request(partial, target=self._resolved_target())
+                    if instant and instant.verb == "press":
+                        return
+                    has_instant = match_instant_partial_prep(partial, target=self._resolved_target()) is not None
+                elif self.runtime.router is None:
                     return
-                has_instant = match_instant_partial_prep(partial, target=self._resolved_target()) is not None
                 if (
                     cfg_a.early_action_on_partial
                     and (
                         has_instant
                         or (
-                            not _is_incomplete_partial_prefix(partial)
+                            (not self.runtime.instant_shortcuts or not _is_incomplete_partial_prefix(partial))
                             and cleaned_len >= max(cfg_a.early_action_min_chars, 5 if self._early_attempt_count == 0 else cfg_a.early_action_min_chars)
                             and self._early_acted_count < cfg_a.early_action_max_per_utterance
                             and (self._early_attempt_count == 0 or (cleaned_len - self._last_early_partial_len) >= 4)
@@ -1153,13 +1212,19 @@ class SkydiveAppSession:
         t = asyncio.create_task(_run_partial())
         self._partial_asr_task = t
 
-    def _spawn_asr_job(self, pcm16k: bytes) -> None:
+    def _spawn_asr_job(self, pcm16k: bytes, *, cached: ASREvent | None = None) -> None:
         self._asr_in_flight += 1
         cancel_gen = self._speech_cancel_gen
 
         async def _run() -> None:
+            # A cached second sentence must not overtake an earlier slow final decode.
+            async with self._final_asr_lock:
+                if cancel_gen == self._speech_cancel_gen:
+                    await _finalize()
+
+        async def _finalize() -> None:
             try:
-                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                asr_ev = cached or await self.runtime.asr.transcribe(pcm16k, self.runtime.cfg.vad.sample_rate)
                 if cancel_gen != self._speech_cancel_gen:
                     return
                 transcript = asr_ev.text.strip()
@@ -1243,6 +1308,7 @@ class SkydiveAppSession:
                     if ev.kind == "speech_start":
                         self._cancel_onejev()
                         self._utterance_gen += 1
+                        self._pause_result = None
                         self._last_partial_text = ""
                         self._early_acted_count = 0
                         self._early_attempt_count = 0
@@ -1257,12 +1323,16 @@ class SkydiveAppSession:
                         await self.set_label("Listening")
                     elif ev.kind == "speech_partial":
                         self._spawn_partial_asr_job(ev.pcm, self._utterance_gen)
+                    elif ev.kind == "speech_pause":
+                        self._preview_pause(ev)
                     elif ev.kind == "speech_end":
                         self._utterance_gen += 1
                         self._cancel_partial_asr()
+                        cached = self._pause_result
+                        self._pause_result = None
                         print(f"[VAD] speech_end duration={ev.duration_ms:.0f}ms bytes={len(ev.pcm)}", flush=True)
                         await self.emit("live.activity", who="user", active=False)
-                        self._spawn_asr_job(ev.pcm)
+                        self._spawn_asr_job(ev.pcm, cached=cached[1] if cached and cached[0] == ev.pause_id else None)
             else:
                 if len(self._ptt_audio) + len(payload) <= 24000 * 2 * 120:
                     self._ptt_audio.extend(payload)

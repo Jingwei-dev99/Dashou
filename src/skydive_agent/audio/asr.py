@@ -1,4 +1,4 @@
-"""Fast ASR clients: Built-in local SenseVoice-Small int8 (sherpa-onnx), remote OpenAI-compatible HTTP/WS, and Mock."""
+"""Local MLX and sherpa-onnx speech recognition, remote HTTP/WS, and Mock."""
 from __future__ import annotations
 
 import asyncio
@@ -10,6 +10,7 @@ import threading
 import time
 import urllib.request
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Protocol, runtime_checkable
@@ -19,6 +20,12 @@ import httpx
 import numpy as np
 
 from ..config import ASRConfig
+
+QWEN_REPO = "moona3k/mlx-qwen3-asr-0.6b-8bit"
+QWEN_REVISION = "83ce2a8ef9a382d2ba2209aab383bc51fff366f5"
+QWEN_NAME = "local:qwen3-asr-0.6b-8bit"
+SENSEVOICE_NAME = "local:sensevoice-int8"
+LOCAL_ASR_NAMES = frozenset({QWEN_NAME, SENSEVOICE_NAME})
 
 _SENSEVOICE_FILES = ("tokens.txt", "model.int8.onnx")
 _SENSEVOICE_MIRRORS = (
@@ -123,7 +130,7 @@ class LocalSenseVoiceASR:
     def __init__(self, cfg: ASRConfig, *, auto_download: bool = True):
         self.cfg = cfg
         self.auto_download = auto_download
-        self.name = "local:sensevoice-int8"
+        self.name = SENSEVOICE_NAME
         self._recognizer: Any = None
         self._lock = threading.Lock()
         self._model_dir: Path | None = None
@@ -153,7 +160,7 @@ class LocalSenseVoiceASR:
                 model=str(model_path),
                 tokens=str(tokens_path),
                 num_threads=threads,
-                language=self.cfg.language or "",
+                language=self.cfg.language or self.cfg.local_language or "",
                 use_itn=True,
                 debug=False,
             )
@@ -185,6 +192,62 @@ class LocalSenseVoiceASR:
 
     async def aclose(self) -> None:
         return None
+
+
+class LocalQwenASR:
+    """Jev's offline Metal recognizer. Never downloads weights or sends audio elsewhere."""
+
+    name = QWEN_NAME
+
+    def __init__(self, cfg: ASRConfig):
+        self.cfg = cfg
+        self._session: Any = None
+        # Keep MLX on one thread even if a preview is cancelled during decoding.
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qwen-asr")
+
+    def _ensure_loaded_sync(self) -> Any:
+        if self._session is not None:
+            return self._session
+        try:
+            import mlx.core as mx
+            from huggingface_hub import snapshot_download
+            from mlx_qwen3_asr import Session
+        except ImportError as exc:
+            raise RuntimeError("Qwen3-ASR requires the Jev MLX dependencies (.[jev-asr])") from exc
+        if not mx.metal.is_available():
+            raise RuntimeError("Qwen3-ASR requires Metal on Apple Silicon")
+        mx.set_default_device(mx.gpu)
+        try:
+            path = snapshot_download(
+                QWEN_REPO, revision=QWEN_REVISION, local_files_only=True,
+                allow_patterns=["*.json", "*.txt", "*.safetensors"],
+            )
+            self._session = Session(path, tokenizer_model=path)
+        except Exception as exc:
+            raise RuntimeError(f"Cannot load cached Qwen3-ASR weights: {QWEN_REPO} ({type(exc).__name__})") from exc
+        print(f"[ASR] Loaded {self.name} on Metal", flush=True)
+        return self._session
+
+    def _transcribe_sync(self, pcm: bytes, rate: int) -> str:
+        session = self._ensure_loaded_sync()
+        audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0
+        lang = self.cfg.language or self.cfg.local_language
+        language = {"zh": "Chinese", "en": "English"}.get(lang, lang or None)
+        return session.transcribe((audio, rate), language=language).text.strip()
+
+    async def prewarm(self) -> None:
+        await asyncio.get_running_loop().run_in_executor(self._worker, self._ensure_loaded_sync)
+
+    async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
+        if len(pcm) < 320:
+            return ASREvent("")
+        start = time.perf_counter()
+        text = await asyncio.get_running_loop().run_in_executor(self._worker, self._transcribe_sync, pcm, rate)
+        return ASREvent(text, elapsed_ms=(time.perf_counter() - start) * 1000)
+
+    async def aclose(self) -> None:
+        await asyncio.to_thread(self._worker.shutdown, wait=True, cancel_futures=True)
+        self._session = None
 
 
 class HttpFastASR:
@@ -305,7 +368,7 @@ class DynamicASR:
         self,
         cfg: ASRConfig,
         *,
-        local_asr: LocalSenseVoiceASR | None = None,
+        local_asr: LocalSenseVoiceASR | LocalQwenASR | None = None,
         http_asr: HttpFastASR | None = None,
         ws_asr: WebSocketStreamingASR | None = None,
     ):
@@ -313,6 +376,16 @@ class DynamicASR:
         self._local = local_asr
         self._http = http_asr
         self._ws = ws_asr
+
+    def _local_backend(self) -> LocalSenseVoiceASR | LocalQwenASR:
+        if self._local is None:
+            if self.cfg.local_engine == "qwen3-0.6b":
+                self._local = LocalQwenASR(self.cfg)
+            elif self.cfg.local_engine == "sensevoice":
+                self._local = LocalSenseVoiceASR(self.cfg)
+            else:
+                raise ValueError(f"Unknown local ASR engine: {self.cfg.local_engine!r}")
+        return self._local
 
     def _effective_mode(self) -> str:
         mode = (self.cfg.mode or "local").strip().lower()
@@ -324,7 +397,7 @@ class DynamicASR:
     def name(self) -> str:
         m = self._effective_mode()
         if m == "local":
-            return "local:sensevoice-int8"
+            return self._local_backend().name
         if m == "ws":
             return f"ws:{self.cfg.model}"
         if m == "mock":
@@ -334,9 +407,7 @@ class DynamicASR:
     def _active_backend(self) -> FastASR:
         m = self._effective_mode()
         if m == "local":
-            if self._local is None:
-                self._local = LocalSenseVoiceASR(self.cfg)
-            return self._local
+            return self._local_backend()
         if m == "ws":
             if self._ws is None:
                 self._ws = WebSocketStreamingASR(self.cfg)

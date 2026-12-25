@@ -240,8 +240,10 @@ class RealtimeSessionBridge:
         on_task_open: Callable[[str], Awaitable[None]],
         on_task_close: Callable[[str, str], Awaitable[None]],
         pcm24_to_16k: Callable[[bytes], bytes],
+        instant_shortcuts: bool = True,
     ) -> None:
         self._get_cfg = cfg_getter
+        self._instant_shortcuts = instant_shortcuts
         self._get_coord_space = coord_space_getter
         self._get_max_steps = max_steps_getter
         self._get_latest_frame = latest_frame_getter
@@ -462,7 +464,7 @@ class RealtimeSessionBridge:
         goal = text.strip()
         if not goal:
             return False
-        if match_instant_clear(goal):
+        if self._instant_shortcuts and match_instant_clear(goal):
             await self._emit("ink.draw", shape="clear", params={})
             return True
         if not await self.ensure_connected():

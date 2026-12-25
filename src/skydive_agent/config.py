@@ -120,11 +120,14 @@ class VADConfig:
     streaming_partial: bool = True
     partial_min_ms: int = 300
     partial_interval_ms: int = 250
+    pre_roll_ms: int = 0
+    silero_release_threshold: float | None = None
+    adaptive_endpoint: bool = False
 
 
 @dataclass
 class ASRConfig:
-    mode: str = "local"  # local (built-in SenseVoice-Small int8) | http (remote OpenAI-compatible) | ws | auto | mock
+    mode: str = "local"  # local | http (remote OpenAI-compatible) | ws | auto | mock
     endpoint: str = "http://127.0.0.1:8001/v1/audio/transcriptions"
     model: str = "FunAudioLLM/SenseVoiceSmall"
     local_model_dir: str = ""
@@ -133,6 +136,8 @@ class ASRConfig:
     api_key_cleared: bool = False
     language: str = ""
     timeout_s: float = 15.0
+    local_language: str = ""  # Local engines only; leave empty to auto-detect.
+    local_engine: str = "sensevoice"
 
     def api_key(self) -> str | None:
         if self.api_key_cleared:
@@ -173,6 +178,7 @@ class AgentConfig:
     onejev_router: bool = True
     onejev_route_threshold: float = 0.90
     onejev_route_timeout_s: float = 0.35
+    instant_shortcuts: bool = True  # Legacy command matcher for non-Jev editions only.
     active_stream_min_interval_s: float = 0.12
     active_stream_min_change_ratio: float = 0.012
     think_frame_interval_ms: int = 180
@@ -230,10 +236,10 @@ def _load_local_env(env_path: Path) -> None:
 
 def load_config(path: str | Path | None = None) -> AppConfig:
     cfg = AppConfig()
+    jev_edition = sys.platform == "darwin" and os.environ.get("SKYDIVE_JEV_EDITION") == "1"
     if path is not None:
         p = Path(path).expanduser().resolve()
         in_app_bundle = ".app/Contents/" in p.as_posix()
-        jev_edition = sys.platform == "darwin" and os.environ.get("SKYDIVE_JEV_EDITION") == "1"
         if in_app_bundle or jev_edition:
             _load_local_env(_default_user_data_dir() / ".env.local")
         if not jev_edition:
@@ -255,6 +261,9 @@ def load_config(path: str | Path | None = None) -> AppConfig:
             if cwd is None or not os.access(cwd, os.W_OK):
                 cfg.context.runs_dir = str((_default_user_data_dir() / runs_p).resolve())
 
+    if jev_edition:
+        cfg.asr.local_engine = "qwen3-0.6b"
+        cfg.agent.instant_shortcuts = False
     if v := os.environ.get("SKYDIVE_DS_HOST"):
         cfg.server.host = v
     if v := os.environ.get("SKYDIVE_DS_PORT"):

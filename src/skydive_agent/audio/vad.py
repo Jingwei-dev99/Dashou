@@ -26,10 +26,11 @@ def rms_dbfs(pcm16: bytes) -> float:
 
 @dataclass(frozen=True)
 class VADEvent:
-    kind: Literal["speech_start", "speech_chunk", "speech_partial", "speech_end"]
+    kind: Literal["speech_start", "speech_chunk", "speech_partial", "speech_pause", "speech_end"]
     pcm: bytes
     duration_ms: float
     speech_prob: float | None = None
+    pause_id: int = 0
 
 
 @runtime_checkable
@@ -206,6 +207,16 @@ class SileroVAD:
         self._window_bytes = (512 if self.cfg.sample_rate == 16000 else 256) * 2
         self._bytes_per_ms = self.cfg.sample_rate * 2 / 1000.0
         self._window_ms = self._window_bytes / self._bytes_per_ms
+        self._lead_bytes = int(self.cfg.pre_roll_ms * self.cfg.sample_rate / 1000) * 2
+        self._release = self.cfg.silero_release_threshold
+        if self._release is None:
+            self._release = self.cfg.silero_threshold
+        if not 0 <= self.cfg.pre_roll_ms <= 500 or not 0 < self._release <= self.cfg.silero_threshold:
+            raise ValueError("Invalid Silero pre-roll or release threshold")
+        self._lead_ms = 0.0
+        self._pause_seq = 0
+        self._pause_id = 0
+        self._end_ms = self.cfg.hangover_ms
         self._scorer: _SileroOnnxScorer | None = None
         if prob_fn is not None:
             self._prob_fn = prob_fn
@@ -226,6 +237,9 @@ class SileroVAD:
 
     def reset(self) -> None:
         self._pending.clear()
+        self._lead_ms = 0.0
+        self._pause_id = 0
+        self._end_ms = self.cfg.hangover_ms
         self._in_speech = False
         self._voiced_ms = 0.0
         self._silence_ms = 0.0
@@ -234,6 +248,13 @@ class SileroVAD:
         self._last_partial_ms = 0.0
         if self._scorer is not None:
             self._scorer.reset_states()
+
+    def set_pause_endpoint(self, pause_id: int, wait_ms: int) -> bool:
+        """A late transcription must never shorten the next pause."""
+        if not pause_id or self._pause_id != pause_id:
+            return False
+        self._end_ms = wait_ms
+        return True
 
     def feed(self, pcm16: bytes) -> list[VADEvent]:
         if len(pcm16) < 2:
@@ -247,38 +268,47 @@ class SileroVAD:
             # Combine neural speech probability with a near-field RMS energy floor
             # so quiet residual speaker echo after AEC cannot falsely trigger VAD.
             energy_ok = True if self._scorer is None else (rms_dbfs(win) >= self.cfg.speech_dbfs)
-            voiced = energy_ok and (prob >= self.cfg.silero_threshold)
+            voiced = energy_ok and prob >= (self._release if self._in_speech else self.cfg.silero_threshold)
             if not self._in_speech:
+                self._pre_roll.extend(win)
                 if voiced:
                     self._voiced_ms += self._window_ms
-                    self._pre_roll.extend(win)
                     if self._voiced_ms >= self.cfg.start_ms:
                         self._in_speech = True
                         self._silence_ms = 0.0
                         self._last_partial_ms = 0.0
                         initial = bytes(self._pre_roll)
+                        self._lead_ms = len(initial) / self._bytes_per_ms - self._voiced_ms
                         self._pre_roll.clear()
                         self._utterance = bytearray(initial)
                         events.append(VADEvent("speech_start", initial, len(initial) / self._bytes_per_ms, prob))
                 else:
                     self._voiced_ms = 0.0
-                    self._pre_roll.clear()
+                    # Keep quiet consonants and weak syllables preceding the first confident window.
+                    if len(self._pre_roll) > self._lead_bytes:
+                        del self._pre_roll[:len(self._pre_roll) - self._lead_bytes]
                 continue
             self._utterance.extend(win)
             total_ms = len(self._utterance) / self._bytes_per_ms
             if voiced:
                 self._silence_ms = 0.0
+                self._pause_id = 0
+                self._end_ms = self.cfg.hangover_ms
                 events.append(VADEvent("speech_chunk", win, self._window_ms, prob))
+                # SenseVoice re-decodes the whole utterance. Space out previews for long turns.
+                interval = self.cfg.partial_interval_ms
+                if self.cfg.adaptive_endpoint:
+                    interval = max(interval, min(1000, int(total_ms / 16)))
                 if (
                     self.cfg.streaming_partial
-                    and total_ms >= self.cfg.partial_min_ms
-                    and (total_ms - self._last_partial_ms) >= self.cfg.partial_interval_ms
+                    and total_ms - self._lead_ms >= self.cfg.partial_min_ms
+                    and (total_ms - self._last_partial_ms) >= interval
                 ):
                     self._last_partial_ms = total_ms
                     events.append(VADEvent("speech_partial", bytes(self._utterance), total_ms, prob))
             else:
                 self._silence_ms += self._window_ms
-                if self._silence_ms >= self.cfg.hangover_ms:
+                if self._silence_ms >= self._end_ms:
                     full = bytes(self._utterance)
                     self._in_speech = False
                     self._voiced_ms = 0.0
@@ -288,7 +318,13 @@ class SileroVAD:
                     self._utterance.clear()
                     if self._scorer is not None:
                         self._scorer.reset_states()
-                    events.append(VADEvent("speech_end", full, total_ms, prob))
+                    events.append(VADEvent("speech_end", full, total_ms, prob, self._pause_id))
+                    self._pause_id = 0
+                    self._end_ms = self.cfg.hangover_ms
+                elif self.cfg.adaptive_endpoint and not self._pause_id and self._silence_ms >= 192:
+                    self._pause_seq += 1
+                    self._pause_id = self._pause_seq
+                    events.append(VADEvent("speech_pause", bytes(self._utterance), total_ms, prob, self._pause_id))
                 else:
                     events.append(VADEvent("speech_chunk", win, self._window_ms, prob))
         return events

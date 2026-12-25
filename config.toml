@@ -39,20 +39,24 @@ sample_rate = 16000
 frame_ms = 30
 speech_dbfs = -50.0
 silero_threshold = 0.50
+silero_release_threshold = 0.35
+pre_roll_ms = 192
 start_ms = 90
-hangover_ms = 300
+hangover_ms = 512
+adaptive_endpoint = true
 streaming_partial = true
 partial_min_ms = 300
 partial_interval_ms = 250
 
 [asr]
-# Built-in on-device SenseVoice-Small int8 (`local`, ~20ms streaming, zero API key needed)
+# Local on macOS Jev: Qwen3-ASR-0.6B (MLX 8-bit, Metal, offline only).
 # Switch to `http` (or toggle in App UI) anytime to use a remote OpenAI-compatible ASR API with its own key.
 mode = "local"  # local | http | ws | auto | mock
 endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions"
-model = "FunAudioLLM/SenseVoiceSmall"
+model = "FunAudioLLM/SenseVoiceSmall"  # Remote API model only
 api_key_env = "SKYDIVE_ASR_TOKEN"
 language = ""
+local_language = "zh"  # Mandarin first; "" restores automatic language detection.
 
 [agent]
 max_steps_per_task = 36

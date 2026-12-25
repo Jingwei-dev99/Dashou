@@ -150,10 +150,13 @@ async def benchmark_router(port):
         "往下滑。", "再往下滑。", "帮我把页面往下滚一页。", "把当前页面向上翻一页",
         "现在几点了？", "今天星期几？", "什么是量子计算？", "解释一下 TCP 和 UDP 的区别",
         "How does a compiler work?", "屏幕上的套餐价格是多少？", "点击个人。", "往下滑看具体的详情。",
+        "再往下挪一屏", "去上一屏", "清空画笔", "能告诉我现在是几时几分吗", "麻烦告诉我今天周几呀",
+        "不要往上滑", "别清空画笔", "往下滑两页", "先往下翻一页再打开设置", "往下滑看看价格",
     ]
     with tempfile.TemporaryDirectory() as root:
         cloud = CountRouterCloud()
-        cfg = AppConfig(agent=AgentConfig(onejev_port=port, device_target="macos", reflect_mode="always"),
+        cfg = AppConfig(agent=AgentConfig(onejev_port=port, device_target="macos", reflect_mode="always",
+                                          instant_shortcuts=False),
                         vad=VADConfig(backend="energy"))
         cfg.context.runs_dir = root
         base = SkyDiveRuntime(cfg, llm=cloud, asr=MockASR())
@@ -165,21 +168,23 @@ async def benchmark_router(port):
         try:
             if rt.router:
                 await rt.router.route("今天几号？", target="macos")
-                scores = rt.router._scores
+                route = rt.router.route
 
                 async def measure(*args, **kwargs):
                     start = time.perf_counter()
-                    result = await scores(*args, **kwargs)
+                    result = await route(*args, **kwargs)
                     durations.append((time.perf_counter() - start) * 1000)
                     return result
 
-                rt.router._scores = measure
+                rt.router.route = measure
             for goal in cases:
                 before = len(cloud.requests)
+                old_actions = len(rt.executor.executed)
                 result = await rt.submit_text(goal, source="voice")
                 if result["status"] != "completed":
                     raise RuntimeError(result["status"])
-                print(f"{goal} -> {cloud.requests[before:] or ['local']}")
+                actions = [cmd.raw for cmd in rt.executor.executed[old_actions:]]
+                print(f"{goal} -> {cloud.requests[before:] or actions}")
             durations.sort()
             print(json.dumps({
                 "router_port": port, "cases": len(cases), "mock_requests": len(cloud.requests),
