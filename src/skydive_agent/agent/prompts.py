@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 
 from ..actions.executor import normalize_device_target
+from ..config import assistant_name
 
 # `run_bash` executes on the machine running MiniSkydive (not the controlled device), through
 # `cmd.exe` on Windows hosts. Only Windows hosts get this hint, so other hosts keep their prompt unchanged.
@@ -67,7 +68,7 @@ _PLATFORM_PROMPT_PROFILES: dict[str, dict[str, str]] = {
     },
 }
 
-_SYSTEM_PROMPT_TEMPLATE = """You are MiniSkydive, a 7x24 always-on desktop AI assistant ("You speak, I act").
+_SYSTEM_PROMPT_TEMPLATE = """You are __ASSISTANT_NAME__, a 7x24 always-on desktop AI assistant ("You speak, I act").
 __DEVICE_INTRO__
 
 Shared Memory, Grounding & Coordinate Rules:
@@ -155,6 +156,7 @@ def build_system_prompt(target: str = "macos", *, host_platform: str | None = No
     shell_hint = _WINDOWS_RUN_BASH_HINT if (host_platform or sys.platform) == "win32" else ""
     return (
         _SYSTEM_PROMPT_TEMPLATE
+        .replace("__ASSISTANT_NAME__", assistant_name())
         .replace("__RUN_BASH_SHELL_HINT__", shell_hint)
         .replace("__DEVICE_INTRO__", profile["device_intro"])
         .replace("__STROKE_HINT__", profile["stroke_hint"])

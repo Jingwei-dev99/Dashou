@@ -23,7 +23,7 @@ from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from ..actions.parser import match_instant_clear, parse_action_line
-from ..config import LLMConfig, sanitize_api_token, sanitize_ascii_field
+from ..config import LLMConfig, assistant_name, sanitize_api_token, sanitize_ascii_field
 from ..types import ActionCommand, ActionResult, ScreenFrame
 
 
@@ -146,7 +146,7 @@ def build_realtime_endpoint(cfg: LLMConfig, provider: str) -> tuple[str, dict[st
 
 def build_realtime_system_prompt() -> str:
     return (
-        "You are MiniSkydive, a real-time 7x24 desktop & mobile visual AI companion with direct GUI control.\n"
+        f"You are {assistant_name()}, a real-time 7x24 desktop & mobile visual AI companion with direct GUI control.\n"
         "Output ONLY executable action lines (one command per line, NO markdown fences, NO prose explanations).\n"
         "All screen coordinates use a 0..1000 normalized grid where X is HORIZONTAL (0=left, 1000=right) "
         "and Y is VERTICAL (0=top, 1000=bottom).\n"

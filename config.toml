@@ -49,7 +49,7 @@ partial_min_ms = 300
 partial_interval_ms = 250
 
 [asr]
-# Local on macOS Jev: Qwen3-ASR-0.6B (MLX 8-bit, Metal, offline only).
+# Local on Dashou for macOS: Qwen3-ASR-0.6B (MLX 8-bit, Metal, offline only).
 # Switch to `http` (or toggle in App UI) anytime to use a remote OpenAI-compatible ASR API with its own key.
 mode = "local"  # local | http | ws | auto | mock
 endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions"
@@ -57,10 +57,10 @@ model = "FunAudioLLM/SenseVoiceSmall"  # Remote API model only
 api_key_env = "SKYDIVE_ASR_TOKEN"
 language = ""
 local_language = "zh"  # Mandarin first; "" restores automatic language detection.
-local_context = ""  # Optional local Qwen vocabulary, e.g. "OneJev MiniSkydive Hackathon".
+local_context = ""  # Optional local Qwen vocabulary, e.g. "搭手 Dashou OneJev".
 
 [agent]
-# Jev voice: classify relation and route together before dispatch. Without a router this is inactive.
+# Dashou voice: classify relation and route together before dispatch. Without a router this is inactive.
 interaction_mode = "enforce"  # off | shadow (legacy dispatch + observation) | enforce
 onejev_interaction_timeout_s = 1.0  # Shared deadline including a possible stop verification.
 interaction_browser = true   # Enforce only: allow launching the system default HTTPS handler.

@@ -33,7 +33,7 @@ from ..actions.executor import (
 from ..actions.parser import LineActionParser, match_instant_partial_prep, match_instant_request, parse_action_line
 from ..audio.asr import LOCAL_ASR_NAMES, FastASR, make_asr
 from ..audio.vad import StreamingVAD, make_vad
-from ..config import AppConfig
+from ..config import AppConfig, assistant_name
 from ..context.history_store import HistoryStore, parse_recall_directive
 from ..context.memory import SharedKVCacheMemory32K
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
@@ -1326,7 +1326,7 @@ class SkyDiveRuntime:
                     if text_only:
                         # Never include historic images or the desktop action prompt in a text request.
                         action_messages = [
-                            {"role": "system", "content": "Answer concisely in the user's language. Plain text only. No desktop access or actions."},
+                            {"role": "system", "content": f"You are {assistant_name()}. Answer concisely in the user's language. Plain text only. No desktop access or actions."},
                             {"role": "user", "content": goal},
                         ]
                     else:

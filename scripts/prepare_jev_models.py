@@ -1,4 +1,4 @@
-"""Cache only the pinned model files used by the macOS Jev edition."""
+"""Cache only the pinned model files used by Dashou for macOS."""
 
 import argparse
 import asyncio

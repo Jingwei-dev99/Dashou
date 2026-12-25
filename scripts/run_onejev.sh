@@ -6,7 +6,7 @@ mode="${1:-bench}"
 runtime="${2:-${ONEJEV_RUNTIME:-}}"
 port="${SKYDIVE_ONEJEV_PORT:-8791}"
 support="$HOME/Library/Application Support/MiniSkydive-Jev"
-app="$HOME/Applications/MiniSkydive-Jev.app"
+app="$HOME/Applications/搭手.app"
 if [[ -z "$runtime" && -s "$support/onejev-runtime" ]]; then
     runtime="$(<"$support/onejev-runtime")"
 fi
@@ -21,14 +21,14 @@ if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 || port == 8790 || po
     exit 2
 fi
 if [[ "$mode" == app || "$mode" == trial ]]; then
-    if [[ ! -x "$app/Contents/MacOS/MiniSkydive-Jev" ]]; then
-        echo "Run bash app/scripts/install_jev.sh first (see docs/onejev.zh-CN.md)." >&2
+    if [[ ! -x "$app/Contents/MacOS/Dashou" ]]; then
+        echo "请先运行 bash Install-Dashou.command 安装搭手。" >&2
         exit 1
     fi
     # trial: legacy alias; normal app launch already defaults to enforce.
     if [[ "$mode" == trial ]]; then
-        if pgrep -x MiniSkydive-Jev >/dev/null || nc -z 127.0.0.1 8792; then
-            echo "请先完全退出 Jev，再启动。" >&2
+        if pgrep -x 'Dashou|MiniSkydive-Jev' >/dev/null || nc -z 127.0.0.1 8792; then
+            echo "请先完全退出搭手（含旧版），再启动。" >&2
             exit 1
         fi
         exec open --env "ONEJEV_RUNTIME=$runtime" --env "SKYDIVE_ONEJEV_PORT=$port" \

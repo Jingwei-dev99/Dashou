@@ -29,7 +29,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ..actions.android_executor import list_android_devices
 from ..actions.executor import check_platform_permissions, normalize_device_target
 from ..agent.runtime import SkyDiveRuntime
-from ..config import AppConfig, sanitize_ascii_field
+from ..config import AppConfig, assistant_name, sanitize_ascii_field
 from ..context.history_store import HistoryStore
 from ..llm.realtime_bridge import resolve_realtime_provider
 from .console_ui import CONSOLE_HTML
@@ -480,7 +480,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             sessions.unregister_app_session(session.session_id)
 
     async def console_page(_req: Request) -> HTMLResponse:
-        return HTMLResponse(CONSOLE_HTML)
+        return HTMLResponse(CONSOLE_HTML.replace("__ASSISTANT_NAME__", assistant_name()))
 
     async def get_device(req: Request) -> JSONResponse:
         cfg_a = rt.cfg.agent

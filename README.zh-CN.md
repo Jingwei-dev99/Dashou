@@ -1,6 +1,6 @@
-# Jev 开发环境与试用
+# 搭手（Dashou）开发环境与试用
 
-**安装桌面版**：在 Apple Silicon Mac（macOS 15+）上双击 `Install-Jev.command`，或在项目目录执行 `bash Install-Jev.command`。之后直接打开 `~/Applications/MiniSkydive-Jev.app`。不必执行下方开发步骤，也不需要另装 JevMac 或 `ffmpeg`。[首次授权与安装检查](docs/onejev.zh-CN.md#安装与启动-miniskydive-jev)
+**安装桌面版**：在 Apple Silicon Mac（macOS 15+）上双击 `Install-Dashou.command`，或在项目目录执行 `bash Install-Dashou.command`。之后直接打开 `~/Applications/搭手.app`。不必执行下方开发步骤，也不需要另装 JevMac 或 `ffmpeg`。[首次授权与安装检查](docs/onejev.zh-CN.md#安装与启动搭手)
 
 以下是开发者分步测试流程。如果只想听写中文并检查断句效果，完成前两步即可。测试使用系统合成语音，不需要麦克风、屏幕录制权限或云端 API 密钥。
 
@@ -29,12 +29,12 @@ uv pip install --python .venv/bin/python --no-deps silero-vad
 
 ## 3. 验证本地路由并安装桌面端
 
-已使用安装脚本的用户直接执行以下命令。若只完成了前两步，可先运行 `bash Install-Jev.command`，或在 `bench` 后传入现有 JevMac `.runtime` 路径。
+已使用安装脚本的用户直接执行以下命令。若只完成了前两步，可先运行 `bash Install-Dashou.command`，或在 `bench` 后传入现有 JevMac `.runtime` 路径。
 
 ```bash
 bash scripts/run_onejev.sh bench
 ```
 
-该测试使用模拟画面和模拟的外部模型响应。确认本地路由正常后，按[安装与启动说明](docs/onejev.zh-CN.md#安装与启动-miniskydive-jev)配置签名、权限和支持图片输入的模型。桌面端选择 **Local** 使用本地语音识别。
+该测试使用模拟画面和模拟的外部模型响应。确认本地路由正常后，按[安装与启动说明](docs/onejev.zh-CN.md#安装与启动搭手)配置签名、权限和支持图片输入的模型。桌面端选择 **Local** 使用本地语音识别。
 
 [返回项目首页](README.md) · [断句参数、路由策略与测试结果](docs/onejev.zh-CN.md)

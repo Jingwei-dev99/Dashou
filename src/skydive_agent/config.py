@@ -13,6 +13,11 @@ _UNICODE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
 _NON_VISIBLE_ASCII_RE = re.compile(r"[^\x21-\x7e]+")
 
 
+def assistant_name() -> str:
+    """Public identity only; keep the existing application-support path stable."""
+    return "搭手 (Dashou)" if os.environ.get("SKYDIVE_JEV_EDITION") == "1" else "MiniSkydive"
+
+
 def sanitize_ascii_field(raw: str | None) -> str:
     """Normalize mobile/macOS IME punctuation & strip non-ASCII/control/Option-key chars (e.g. '\\xdf' ß, '\\xa0')."""
     if not raw:

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import MiniSkydiveKit
 
-@Suite("Jev 只读语音记录")
+@Suite("搭手只读语音记录")
 struct JevInteractionTests {
     private func decision(_ id: Int, mode: String = "enforce", outcome: String = "started") throws -> JevInteraction.Event {
         let data: [String: Any] = [

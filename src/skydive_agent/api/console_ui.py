@@ -13,7 +13,7 @@ CONSOLE_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>MiniSkydive · Phone & Desktop Live Console</title>
+<title>__ASSISTANT_NAME__ · Phone & Desktop Live Console</title>
 <style>
   :root {
     --bg: #0b0f19;
@@ -95,7 +95,7 @@ CONSOLE_HTML = r"""<!DOCTYPE html>
 <body>
 <header>
   <div class="brand">
-    <span>🪂 MiniSkydive Console</span>
+    <span>__ASSISTANT_NAME__ Console</span>
     <span class="badge"><span id="statusDot" class="dot"></span><span id="statusText">CONNECTING</span></span>
   </div>
   <div class="controls">

@@ -163,7 +163,7 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
             }
             if MiniSkydiveConstants.isJev {
                 btn.imagePosition = .imageLeading
-                btn.title = " Jev"
+                btn.title = " \(MiniSkydiveConstants.appName)"
             }
             btn.target = self
             btn.action = #selector(statusItemClicked(_:))

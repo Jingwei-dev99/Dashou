@@ -2,7 +2,7 @@
 
 ## OneJev 统一语音判断（2026-12-25）
 
-适用 Jev 版 Local 语音和 HTTP 模型。普通启动默认使用 `[agent].interaction_mode = "enforce"`，无需 `trial`。每句最终转写由本机 OneJev 的 `decide()` 结合上下文判断是否回应、与原任务的关系和新任务的执行路径。新任务直接复用该路径，不再并行运行旧语音路由。停止或部分报时请求可能由同一模型再做一次语义复核。原生实时音视频不经此入口。
+适用搭手 Local 语音和 HTTP 模型。普通启动默认使用 `[agent].interaction_mode = "enforce"`，无需 `trial`。每句最终转写由本机 OneJev 的 `decide()` 结合上下文判断是否回应、与原任务的关系和新任务的执行路径。新任务直接复用该路径，不再并行运行旧语音路由。停止或部分报时请求可能由同一模型再做一次语义复核。原生实时音视频不经此入口。
 
 回退时将 `config.toml` 的 `interaction_mode` 改为 `"shadow"` 并完全退出重开；此时判断只记录，**旧流程仍会执行，可能向配置的模型发送转写、历史和截图**。`off` 关闭联合判断，保留旧路由。`SKYDIVE_INTERACTION_MODE` 可显式覆盖配置；兼容入口 `trial` 强制本次使用 `enforce`。关闭 OneJev 路由时联合判断也会停用。
 
@@ -33,11 +33,11 @@ SKYDIVE_ONEJEV_PORT=19791 bash scripts/serve_onejev.sh "$(<"$HOME/Library/Applic
 .venv/bin/python scripts/bench_speech.py --compare-context
 ```
 
-前两项用合成转写调用本机模型，不读麦克风、不执行动作；最后一项用合成语音对比固定词表，单独运行即可。详见[优化方案与实测进展](jev-interaction-plan.zh-CN.md)。
+前两项用合成转写调用本机模型，不读麦克风、不执行动作；最后一项用合成语音对比固定词表，单独运行即可。详见[优化方案与实测进展](dashou-interaction-plan.zh-CN.md)。
 
 ## 原有路由（键盘输入及回退模式）
 
-Jev 版的 MiniSkydive 桌面会话在本机用 OneJev 1.6 0.8B 对完整请求分类。不再按固定句式匹配快捷动作，也不先用正则猜测意图。以下为 HTTP 模型路径；原生实时音视频和进行中的显式监控不走这个分类器。
+搭手桌面会话在本机用 OneJev 1.6 0.8B 对完整请求分类。不再按固定句式匹配快捷动作，也不先用正则猜测意图。以下为 HTTP 模型路径；原生实时音视频和进行中的显式监控不走这个分类器。
 
 - **本地语义分类**：同一请求中，`choice` 从完整意图集合选一类，`veto` 独立判断是否应拒绝单步操作。分类置信度默认至少 0.90；执行翻页、清除标注还要求目标为 macOS 且否决分数低于 0.30。Harness 只把受支持的类别转成单次上下翻页、清除助手标注、查询本地时间或日期。模型不能直接提供命令、坐标或授权决定。
 - **独立知识问答**：如“什么是量子计算？”判定为纯文本后，仅向配置的模型发送简短系统提示和这次问题，不带历史画面或对话。结果只作为回答展示，不解析为桌面动作。该轮不再调用慢模型或预热历史。
@@ -47,7 +47,7 @@ Jev 版的 MiniSkydive 桌面会话在本机用 OneJev 1.6 0.8B 对完整请求�
 
 ## 中文连续语音
 
-Jev 版桌面端选择 **Local** 时只使用 Qwen3-ASR-0.6B 8bit（Apple Silicon，MLX + Metal）。模型只从本机缓存读取，无法加载时会报错，不会换用其他引擎或切换至云端。`/health` 的 `asr_model` 应为 `local:qwen3-asr-0.6b-8bit`。`config.toml` 中 `[asr].local_language = "zh"` 选择中文，改回 `""` 可自动判断。显式的 `language` 优先级更高。`model` 是远端 API 的模型名，不控制本地引擎。
+搭手桌面端选择 **Local** 时只使用 Qwen3-ASR-0.6B 8bit（Apple Silicon，MLX + Metal）。模型只从本机缓存读取，无法加载时会报错，不会换用其他引擎或切换至云端。`/health` 的 `asr_model` 应为 `local:qwen3-asr-0.6b-8bit`。`config.toml` 中 `[asr].local_language = "zh"` 选择中文，改回 `""` 可自动判断。显式的 `language` 优先级更高。`model` 是远端 API 的模型名，不控制本地引擎。
 
 安装脚本已包含本地语音。若只想在已有 `.venv` 里单独补装语音依赖和指定版本的权重（约 836 MB），从项目根目录执行：
 
@@ -85,39 +85,40 @@ bash scripts/run_onejev.sh bench
 
 `bench` 最后回放相同的 22 条最终转写，分别关闭和开启语义路由，两组都禁用旧快捷匹配器。若本地服务已启动，可单独运行 `.venv/bin/python scripts/bench_onejev.py --router --port 8791`。一次 M4 Pro 回放中，11 条在本地完成，3 条只发文本，8 条进入视觉流程（其中 7 条继续复核）。模拟模型请求从 44 次降为 18 次；预热后 22 次路由判断 P50 144 ms、P95 165.9 ms。使用固定的模拟回答和空操作执行器，未测试真实云端耗时、费用、语音或 GUI 成功率；不包括半句、后台观察和缓存预热。低置信度的知识问题也可能走视觉路径，例如一次测试中的“电池为什么会老化”。
 
-## 安装与启动 MiniSkydive-Jev
+## 安装与启动搭手
 
-适用于 Apple Silicon Mac（macOS 15+，原生 arm64 终端）。请把源码放在主目录下准备长期保留的位置。双击根目录的 `Install-Jev.command`，或在该目录的终端运行：
+适用于 Apple Silicon Mac（macOS 15+，原生 arm64 终端）。请把源码放在主目录下准备长期保留的位置。双击根目录的 `Install-Dashou.command`，或在该目录的终端运行：
 
 ```bash
-bash Install-Jev.command
+bash Install-Dashou.command
 ```
 
 首次安装需要联网访问 GitHub、PyPI 和 Hugging Face。脚本会复用已有 `uv` 或下载并校验临时版本，准备 Python 3.12 环境、Silero、Qwen3-ASR、OneJev、llama.cpp，随后配置本机签名、编译安装。模型合计约 1.9 GB，另需依赖和编译空间。无需 Homebrew、独立 JevMac 安装或用于回放测试的 `ffmpeg`。安装不会启动监听或自动授予系统权限。
 
 - **缺少开发工具**：运行 `xcode-select --install`，按系统提示完成安装，再运行脚本。
 - **下载中断**：检查网络后重新运行。模型固定版本，已缓存的文件可复用。请使用默认的 Hugging Face 缓存，避免 Finder 启动时找不到语音模型。
-- **已有 JevMac**：默认复用已登记的运行时，不向其中安装依赖。首次指定可用 `ONEJEV_RUNTIME="/path/to/JevMac/.runtime" bash Install-Jev.command`。原目录已丢失时，使用 `ONEJEV_RUNTIME="$HOME/Library/Application Support/MiniSkydive-Jev/runtime" bash Install-Jev.command` 创建独立运行时。
-- **安装后自检**：运行 `bash Install-Jev.command --check`。离线检查 OneJev 文件与工具、Silero、Qwen 的 Metal 加载、应用签名和关联源码路径；不启动助手，不验证云端、权限或实际桌面操作。
-- **更新**：完全退出 Jev，原位置更新源码，再运行同一安装脚本。保留登录钥匙串中的本地证书及应用支持目录，不要用 `sudo` 安装。
+- **已有 JevMac**：默认复用已登记的运行时，不向其中安装依赖。首次指定可用 `ONEJEV_RUNTIME="/path/to/JevMac/.runtime" bash Install-Dashou.command`。原目录已丢失时，使用 `ONEJEV_RUNTIME="$HOME/Library/Application Support/MiniSkydive-Jev/runtime" bash Install-Dashou.command` 创建独立运行时。
+- **安装后自检**：运行 `bash Install-Dashou.command --check`。离线检查 OneJev 文件与工具、Silero、Qwen 的 Metal 加载、应用签名和关联源码路径；不启动助手，不验证云端、权限或实际桌面操作。
+- **更新**：完全退出搭手，原位置更新源码，再运行同一安装脚本。保留登录钥匙串中的本地证书及应用支持目录，不要用 `sudo` 安装。
+- **从旧版升级**：脚本会先核对签名，再将 `~/Applications/MiniSkydive-Jev.app` 更新为 `~/Applications/搭手.app`。应用标识、数据目录和历史记录沿用旧版，无需迁移密钥。若系统再次提示授权，请选择「搭手」。
 
-已安装时，直接打开 `~/Applications/MiniSkydive-Jev.app`，或在仓库根目录执行 `bash scripts/run_onejev.sh app`。菜单栏带 **Jev** 字样。请勿从 `app/build/MiniSkydive.app`、原版 DMG 或 `start_app.sh` 启动 Jev 版。
+已安装时，直接打开 `~/Applications/搭手.app`，或在仓库根目录执行 `bash scripts/run_onejev.sh app`。菜单栏带 **搭手** 字样。请勿从 `app/build/MiniSkydive.app`、原版 DMG 或 `start_app.sh` 启动搭手。
 
-1. 首次使用请在系统设置 → 隐私与安全性 → 屏幕与系统音频录制里选择 **MiniSkydive-Jev**，按提示退出并重新打开。麦克风用于语音，辅助功能用于桌面控制，按需要授权。无需移除或重设原版的权限。
-2. Jev 版的 `ai.miniskydive.jev` 身份、用户偏好、凭据与历史独立。请在 Jev 界面或 `~/Library/Application Support/MiniSkydive-Jev/.env.local` 单独配置支持图片的 HTTP VLM。它不会复制原版的 API 密钥。Jev 后端默认使用 8792，OneJev 使用 8791，原版保留 8790。首次语音启动可能需要下载模型。
-3. Finder 启动、权限重启都会启动 Jev 本地服务，不需要保持终端打开。日志位于 `~/Library/Logs/MiniSkydive-Jev/brain.log`。请保留源码和运行时目录，这是本机开发版，并非可分发的独立安装包。
+1. 首次使用请在系统设置 → 隐私与安全性 → 屏幕与系统音频录制里选择 **搭手**，按提示退出并重新打开。麦克风用于语音，辅助功能用于桌面控制，按需要授权。无需移除或重设原版的权限。
+2. 搭手的 `ai.miniskydive.jev` 身份、用户偏好、凭据与历史独立。请在搭手界面或 `~/Library/Application Support/MiniSkydive-Jev/.env.local` 单独配置支持图片的 HTTP VLM。它不会复制原版的 API 密钥。搭手后端默认使用 8792，OneJev 使用 8791，原版保留 8790。首次语音启动可能需要下载模型。
+3. Finder 启动、权限重启都会启动搭手本地服务，不需要保持终端打开。日志位于 `~/Library/Logs/MiniSkydive-Jev/brain.log`。请保留源码和运行时目录，这是本机开发版，并非可分发的独立安装包。
 4. 请先用无敏感信息的桌面测试。应用会保存画面历史，放行的画面、用户的主动请求等可能发送给配置的模型。不要同时让两个版本操作桌面，它们仍共用系统输入设备与快捷键。
 
 ### 手动签名和编译（仅开发者）
 
-已使用 `Install-Jev.command` 的用户无需重复执行。若已自行准备好 Python 环境、语音模型和 JevMac，第一条在用户登录钥匙串创建专用自签代码签名身份，不更改系统信任或原版授权；本地指纹保存在 Jev 支持目录的 `signing.sha1` 中。第二条编译并安装到用户应用目录。
+已使用 `Install-Dashou.command` 的用户无需重复执行。若已自行准备好 Python 环境、语音模型和 JevMac，第一条在用户登录钥匙串创建专用自签代码签名身份，不更改系统信任或原版授权；本地指纹保存在搭手支持目录的 `signing.sha1` 中。第二条编译并安装到用户应用目录。
 
 ```bash
 bash app/scripts/setup_jev_signing.sh
 bash app/scripts/install_jev.sh /path/to/JevMac/.runtime
 ```
 
-以后更新，先退出 Jev 版，再执行：
+以后更新，先退出搭手，再执行：
 
 ```bash
 bash app/scripts/install_jev.sh

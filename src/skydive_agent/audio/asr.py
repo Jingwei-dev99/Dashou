@@ -206,7 +206,7 @@ def _qwen_context(value: str) -> str:
 
 
 class LocalQwenASR:
-    """Jev's offline Metal recognizer. Never downloads weights or sends audio elsewhere."""
+    """Dashou's offline Metal recognizer. Never downloads weights or sends audio elsewhere."""
 
     name = QWEN_NAME
 
@@ -224,7 +224,7 @@ class LocalQwenASR:
             from huggingface_hub import snapshot_download
             from mlx_qwen3_asr import Session
         except ImportError as exc:
-            raise RuntimeError("Qwen3-ASR requires the Jev MLX dependencies (.[jev-asr])") from exc
+            raise RuntimeError("Qwen3-ASR requires the Dashou MLX dependencies (.[jev-asr])") from exc
         if not mx.metal.is_available():
             raise RuntimeError("Qwen3-ASR requires Metal on Apple Silicon")
         mx.set_default_device(mx.gpu)

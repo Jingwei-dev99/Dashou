@@ -152,7 +152,7 @@ public final class BrainLauncher {
         }
         guard let plan = Self.resolvePlan() else {
             if MiniSkydiveConstants.isJev {
-                return .failed("找不到 Jev 运行环境。请在源码目录重新运行 Install-Jev.command。")
+                return .failed("找不到搭手运行环境。请在源码目录重新运行 Install-Dashou.command。")
             }
             return .failed("Local Python runtime not found. Run ./install.sh or reinstall from the DMG.")
         }
@@ -168,7 +168,7 @@ public final class BrainLauncher {
                 return .failed("Failed to initialize Python runtime. Check \(Self.brainLogURL.path)")
             }
         }
-        onProgress?("Starting local MiniSkydive engine…")
+        onProgress?("Starting local \(MiniSkydiveConstants.appName) engine…")
 
         guard FileManager.default.isExecutableFile(atPath: plan.pythonExecutable) else {
             return .failed("Python executable missing at \(plan.pythonExecutable)")

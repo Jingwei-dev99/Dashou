@@ -5,9 +5,10 @@ import SwiftUI
 /// Core identifiers and defaults shared across MiniSkydiveKit and MiniSkydiveApp.
 public enum MiniSkydiveConstants {
     public static let isJev = Bundle.main.bundleIdentifier == "ai.miniskydive.jev"
-    public static let appName = isJev ? "MiniSkydive-Jev" : "MiniSkydive"
-    public static let dataDirectory = isJev ? appName : "Skydive-Agent"
-    public static let clientName = "\(appName).app/1.0"
+    public static let appName = isJev ? "搭手" : "MiniSkydive"
+    // The existing signing identity and storage namespace survive the Dashou rebrand.
+    public static let dataDirectory = isJev ? "MiniSkydive-Jev" : "Skydive-Agent"
+    public static let clientName = isJev ? "Dashou.app/1.0" : "MiniSkydive.app/1.0"
     public static let brainPort = isJev ? 8792 : 8790
     public static let defaultBrainWSURL = "ws://127.0.0.1:\(brainPort)/v1/session"
     public static let defaultBrainHTTPURL = "http://127.0.0.1:\(brainPort)"

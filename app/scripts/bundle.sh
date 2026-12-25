@@ -8,9 +8,11 @@ CONFIG="${SKYDIVE_CONFIG:-release}"
 ARCH="${SKYDIVE_ARCH:-$(uname -m)}"
 SIGN_ID="${SKYDIVE_SIGN_ID:-}"
 NAME=MiniSkydive
+EXECUTABLE=MiniSkydive
 if [[ "${SKYDIVE_JEV_BUILD:-0}" == 1 ]]; then
-  NAME=MiniSkydive-Jev
-  [[ "$SIGN_ID" =~ ^[[:xdigit:]]{40}$ ]] || { echo "Jev requires a pinned signing identity" >&2; exit 1; }
+  NAME=搭手
+  EXECUTABLE=Dashou
+  [[ "$SIGN_ID" =~ ^[[:xdigit:]]{40}$ ]] || { echo "搭手需要固定的签名身份。" >&2; exit 1; }
   SKYDIVE_SKIP_BRAIN_JSON=1
 fi
 if [ -z "$SIGN_ID" ]; then
@@ -75,12 +77,13 @@ fi
 APP="$OUT/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN/MiniSkydiveApp" "$APP/Contents/MacOS/$NAME"
+cp "$BIN/MiniSkydiveApp" "$APP/Contents/MacOS/$EXECUTABLE"
 cp "Resources/MiniSkydive-Info.plist" "$APP/Contents/Info.plist"
-if [[ "$NAME" == MiniSkydive-Jev ]]; then
+if [[ "${SKYDIVE_JEV_BUILD:-0}" == 1 ]]; then
   plist="$APP/Contents/Info.plist"
   plutil -replace CFBundleIdentifier -string ai.miniskydive.jev "$plist"
-  for key in CFBundleDisplayName CFBundleExecutable CFBundleName; do
+  plutil -replace CFBundleExecutable -string "$EXECUTABLE" "$plist"
+  for key in CFBundleDisplayName CFBundleName; do
     plutil -replace "$key" -string "$NAME" "$plist"
   done
   for key in NSScreenCaptureUsageDescription NSMicrophoneUsageDescription NSAppleEventsUsageDescription NSAccessibilityUsageDescription; do
@@ -99,7 +102,7 @@ if [ -f "Resources/BrandMark.png" ]; then
 fi
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-if [[ "$NAME" == MiniSkydive-Jev ]]; then
+if [[ "${SKYDIVE_JEV_BUILD:-0}" == 1 ]]; then
   codesign --force --options runtime --timestamp=none --entitlements "Resources/MiniSkydive.entitlements" --sign "$SIGN_ID" "$APP"
 elif [ -n "$SIGN_ID" ]; then
   codesign --force --options runtime --timestamp --entitlements "Resources/MiniSkydive.entitlements" --sign "$SIGN_ID" "$APP"

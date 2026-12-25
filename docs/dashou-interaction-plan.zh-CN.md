@@ -1,8 +1,8 @@
-# MiniSkydive-Jev 连续语音与本地交互优化方案
+# 搭手（Dashou）连续语音与本地交互优化方案
 
 **状态：语音默认 enforce，OneJev `decide()` 统一门禁** · 2026-12-25 · 优化前基线：[e8c0534](https://github.com/Jingwei-dev99/MiniSkydive-Jev/commit/e8c0534caefa9308bfe81e2ab2a9dc672458b0ab)
 
-适用范围：Apple Silicon Mac、Jev 桌面版、Local 语音识别、HTTP 模型路径。当前安装、配置和实测方法见 [OneJev 使用说明](onejev.zh-CN.md)。下文第 1–7 节保留设计与验收标准，实际进度见第 8 节。验收目标不等于已实现的性能。
+适用范围：Apple Silicon Mac、搭手桌面版、Local 语音识别、HTTP 模型路径。当前安装、配置和实测方法见 [OneJev 使用说明](onejev.zh-CN.md)。下文第 1–7 节保留设计与验收标准，实际进度见第 8 节。验收目标不等于已实现的性能。
 
 ## 1. 建议先做什么
 
@@ -169,7 +169,7 @@
 
 ## 8. 交付记录与实测
 
-**默认策略：接管语音。** Jev 普通启动（Finder 或 `run_onejev.sh app`）使用 `[agent].interaction_mode = "enforce"`：每句最终转写先经 OneJev `decide()` 判断关系与路径，再分发；不再并行 shadow 观察 + `route()` 执行。键盘输入仍走 `route()`。回退：将 `interaction_mode` 改为 `shadow` 或设置 `SKYDIVE_INTERACTION_MODE=shadow`，完全退出后重开。`run_onejev.sh trial` 仅为兼容入口，与默认 enforce 等价。
+**默认策略：接管语音。** 搭手普通启动（Finder 或 `run_onejev.sh app`）使用 `[agent].interaction_mode = "enforce"`：每句最终转写先经 OneJev `decide()` 判断关系与路径，再分发；不再并行 shadow 观察 + `route()` 执行。键盘输入仍走 `route()`。回退：将 `interaction_mode` 改为 `shadow` 或设置 `SKYDIVE_INTERACTION_MODE=shadow`，完全退出后重开。`run_onejev.sh trial` 仅为兼容入口，与默认 enforce 等价。
 
 已实现的范围：
 
