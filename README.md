@@ -1,6 +1,6 @@
-<h1 align="center">
-  <img src="assets/jev-hero.svg" width="100%" alt="MiniSkydive-Jev · 用声音操作你的 Mac。功能示意：说出「帮我圈出导出按钮」，Jev 在屏幕上标出按钮的位置。">
-</h1>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Jingwei-dev99/MiniSkydive-Jev/refs/heads/main/assets/jev-hero.svg" width="100%" alt="Jev · 用声音操作你的 Mac">
+</p>
 
 <p align="center">
   <strong>MiniSkydive-Jev</strong> 是一款面向 Apple Silicon Mac 的中文语音桌面助手。<br>
