@@ -23,7 +23,7 @@
 
 ```bash
 # 终端一
-SKYDIVE_ONEJEV_PORT=19791 bash scripts/serve_onejev.sh /path/to/JevMac/.runtime
+SKYDIVE_ONEJEV_PORT=19791 bash scripts/serve_onejev.sh "$(<"$HOME/Library/Application Support/MiniSkydive-Jev/onejev-runtime")"
 ```
 
 ```bash
@@ -49,11 +49,12 @@ Jev 版的 MiniSkydive 桌面会话在本机用 OneJev 1.6 0.8B 对完整请求�
 
 Jev 版桌面端选择 **Local** 时只使用 Qwen3-ASR-0.6B 8bit（Apple Silicon，MLX + Metal）。模型只从本机缓存读取，无法加载时会报错，不会换用其他引擎或切换至云端。`/health` 的 `asr_model` 应为 `local:qwen3-asr-0.6b-8bit`。`config.toml` 中 `[asr].local_language = "zh"` 选择中文，改回 `""` 可自动判断。显式的 `language` 优先级更高。`model` 是远端 API 的模型名，不控制本地引擎。
 
-在新机器上，从项目根目录运行一次以下命令安装依赖并缓存指定版本的权重（约 836 MB），然后重新打开 Jev：
+安装脚本已包含本地语音。若只想在已有 `.venv` 里单独补装语音依赖和指定版本的权重（约 836 MB），从项目根目录执行：
 
 ```bash
 uv pip install --python .venv/bin/python -e '.[jev-asr]'
-.venv/bin/python -c 'from huggingface_hub import snapshot_download; from skydive_agent.audio.asr import QWEN_REPO, QWEN_REVISION; snapshot_download(QWEN_REPO, revision=QWEN_REVISION, allow_patterns=["*.json", "*.txt", "*.safetensors"])'
+uv pip install --python .venv/bin/python --no-deps silero-vad==6.3
+.venv/bin/python scripts/prepare_jev_models.py
 ```
 
 Silero 保留开口前 192 ms 的音频，起音阈值 0.50、说话中维持阈值 0.35。检测到 192 ms 静音时在本地预识别，继续说话则废弃这次结果。“停止”等按 320 ms 收句，一般停顿（含翻页、清空标注）按 512 ms；“请帮我把”“不要”“然后”等未说完的句尾、不明确的一两个汉字延至 864 ms。以上是静音阈值，不是意图判断或从发声到执行的总延迟。设置 `[vad].adaptive_endpoint = false` 可恢复固定 `hangover_ms`。按键说话仍按松开按键结束。
@@ -72,10 +73,10 @@ Silero 保留开口前 192 ms 的音频，起音阈值 0.50、说话中维持阈
 
 ## OneJev 离线复测
 
-在仓库根目录运行，第二个参数指向已经跑通的 JevMac `.runtime`。也可把路径设为环境变量 `ONEJEV_RUNTIME`。需要 MiniSkydive 的 `.venv`、macOS 字体和 JevMac 原有的 qev 虚拟环境、llama-b13368、Q8_0 权重、F16 投影及分词器缓存。脚本不下载权重，默认使用 Metal 自动选设备，可设 `JEV_METAL=0` 对照 CPU。
+安装后在仓库根目录运行，默认读取安装时保存的运行时路径。也可将已有 JevMac `.runtime` 作为第二个参数，或设置环境变量 `ONEJEV_RUNTIME`。回放脚本不下载权重，默认使用 Metal 自动选设备，可设 `JEV_METAL=0` 对照 CPU。
 
 ```bash
-bash scripts/run_onejev.sh bench /path/to/JevMac/.runtime
+bash scripts/run_onejev.sh bench
 ```
 
 `bench` 不启动 App、不读实际桌面、不连外部模型。它发送模拟 JPEG 和变化元数据，经过真实会话处理器及本地 OneJev，使用返回 `noop` 的计数替身代替外部快模型。每个样本都是全新空闲会话，变化率固定为 25%，因此测的是已过上游变化筛选的候选帧，不是长期使用的节费比例。脚本先预热，再分别输出 16 个校准样本和 12 个独立中英文样本的统计。`dispatch_ms` 从会话收到帧开始，到计数替身收到请求为止，不包括屏幕采集、等待下一帧、外部模型生成与 UI 展示。
@@ -86,16 +87,30 @@ bash scripts/run_onejev.sh bench /path/to/JevMac/.runtime
 
 ## 安装与启动 MiniSkydive-Jev
 
+适用于 Apple Silicon Mac（macOS 15+，原生 arm64 终端）。请把源码放在主目录下准备长期保留的位置。双击根目录的 `Install-Jev.command`，或在该目录的终端运行：
+
+```bash
+bash Install-Jev.command
+```
+
+首次安装需要联网访问 GitHub、PyPI 和 Hugging Face。脚本会复用已有 `uv` 或下载并校验临时版本，准备 Python 3.12 环境、Silero、Qwen3-ASR、OneJev、llama.cpp，随后配置本机签名、编译安装。模型合计约 1.9 GB，另需依赖和编译空间。无需 Homebrew、独立 JevMac 安装或用于回放测试的 `ffmpeg`。安装不会启动监听或自动授予系统权限。
+
+- **缺少开发工具**：运行 `xcode-select --install`，按系统提示完成安装，再运行脚本。
+- **下载中断**：检查网络后重新运行。模型固定版本，已缓存的文件可复用。请使用默认的 Hugging Face 缓存，避免 Finder 启动时找不到语音模型。
+- **已有 JevMac**：默认复用已登记的运行时，不向其中安装依赖。首次指定可用 `ONEJEV_RUNTIME="/path/to/JevMac/.runtime" bash Install-Jev.command`。原目录已丢失时，使用 `ONEJEV_RUNTIME="$HOME/Library/Application Support/MiniSkydive-Jev/runtime" bash Install-Jev.command` 创建独立运行时。
+- **安装后自检**：运行 `bash Install-Jev.command --check`。离线检查 OneJev 文件与工具、Silero、Qwen 的 Metal 加载、应用签名和关联源码路径；不启动助手，不验证云端、权限或实际桌面操作。
+- **更新**：完全退出 Jev，原位置更新源码，再运行同一安装脚本。保留登录钥匙串中的本地证书及应用支持目录，不要用 `sudo` 安装。
+
 已安装时，直接打开 `~/Applications/MiniSkydive-Jev.app`，或在仓库根目录执行 `bash scripts/run_onejev.sh app`。菜单栏带 **Jev** 字样。请勿从 `app/build/MiniSkydive.app`、原版 DMG 或 `start_app.sh` 启动 Jev 版。
 
 1. 首次使用请在系统设置 → 隐私与安全性 → 屏幕与系统音频录制里选择 **MiniSkydive-Jev**，按提示退出并重新打开。麦克风用于语音，辅助功能用于桌面控制，按需要授权。无需移除或重设原版的权限。
 2. Jev 版的 `ai.miniskydive.jev` 身份、用户偏好、凭据与历史独立。请在 Jev 界面或 `~/Library/Application Support/MiniSkydive-Jev/.env.local` 单独配置支持图片的 HTTP VLM。它不会复制原版的 API 密钥。Jev 后端默认使用 8792，OneJev 使用 8791，原版保留 8790。首次语音启动可能需要下载模型。
-3. Finder 启动、权限重启都会启动 Jev 本地服务，不需要保持终端打开。日志位于 `~/Library/Logs/MiniSkydive-Jev/brain.log`。请保留源码和 JevMac 目录，这是本机开发版，并非可分发的独立安装包。
+3. Finder 启动、权限重启都会启动 Jev 本地服务，不需要保持终端打开。日志位于 `~/Library/Logs/MiniSkydive-Jev/brain.log`。请保留源码和运行时目录，这是本机开发版，并非可分发的独立安装包。
 4. 请先用无敏感信息的桌面测试。应用会保存画面历史，放行的画面、用户的主动请求等可能发送给配置的模型。不要同时让两个版本操作桌面，它们仍共用系统输入设备与快捷键。
 
-### 首次部署和后续更新
+### 手动签名和编译（仅开发者）
 
-以下命令只需在新机器首次安装时执行。第一条在用户登录钥匙串创建专用自签代码签名身份，不更改系统信任或原版授权；本地指纹保存在 Jev 支持目录的 `signing.sha1` 中。第二条编译并安装到用户应用目录。
+已使用 `Install-Jev.command` 的用户无需重复执行。若已自行准备好 Python 环境、语音模型和 JevMac，第一条在用户登录钥匙串创建专用自签代码签名身份，不更改系统信任或原版授权；本地指纹保存在 Jev 支持目录的 `signing.sha1` 中。第二条编译并安装到用户应用目录。
 
 ```bash
 bash app/scripts/setup_jev_signing.sh

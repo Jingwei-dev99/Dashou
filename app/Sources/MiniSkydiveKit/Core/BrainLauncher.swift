@@ -151,6 +151,9 @@ public final class BrainLauncher {
             return .alreadyRunning
         }
         guard let plan = Self.resolvePlan() else {
+            if MiniSkydiveConstants.isJev {
+                return .failed("找不到 Jev 运行环境。请在源码目录重新运行 Install-Jev.command。")
+            }
             return .failed("Local Python runtime not found. Run ./install.sh or reinstall from the DMG.")
         }
 

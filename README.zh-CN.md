@@ -1,6 +1,8 @@
 # Jev 开发环境与试用
 
-如果只想听写中文并检查断句效果，完成前两步即可。测试使用系统合成语音，不需要麦克风、屏幕录制权限或云端 API 密钥。
+**安装桌面版**：在 Apple Silicon Mac（macOS 15+）上双击 `Install-Jev.command`，或在项目目录执行 `bash Install-Jev.command`。之后直接打开 `~/Applications/MiniSkydive-Jev.app`。不必执行下方开发步骤，也不需要另装 JevMac 或 `ffmpeg`。[首次授权与安装检查](docs/onejev.zh-CN.md#安装与启动-miniskydive-jev)
+
+以下是开发者分步测试流程。如果只想听写中文并检查断句效果，完成前两步即可。测试使用系统合成语音，不需要麦克风、屏幕录制权限或云端 API 密钥。
 
 ## 1. 准备 Python 环境
 
@@ -27,10 +29,10 @@ uv pip install --python .venv/bin/python --no-deps silero-vad
 
 ## 3. 验证本地路由并安装桌面端
 
-完整运行还需要单独配置好的 JevMac `.runtime`，包括 qev、llama.cpp、OneJev 权重、视觉投影和分词器。将下面的示例路径替换为实际路径：
+已使用安装脚本的用户直接执行以下命令。若只完成了前两步，可先运行 `bash Install-Jev.command`，或在 `bench` 后传入现有 JevMac `.runtime` 路径。
 
 ```bash
-bash scripts/run_onejev.sh bench /path/to/JevMac/.runtime
+bash scripts/run_onejev.sh bench
 ```
 
 该测试使用模拟画面和模拟的外部模型响应。确认本地路由正常后，按[安装与启动说明](docs/onejev.zh-CN.md#安装与启动-miniskydive-jev)配置签名、权限和支持图片输入的模型。桌面端选择 **Local** 使用本地语音识别。

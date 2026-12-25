@@ -8,8 +8,8 @@
 </p>
 
 <p align="center">
-  <a href="README.zh-CN.md"><strong>快速开始</strong></a> ·
-  <a href="docs/onejev.zh-CN.md#安装与启动-miniskydive-jev">安装桌面端</a> ·
+  <a href="#在你的-mac-上试试"><strong>安装 Jev</strong></a> ·
+  <a href="README.zh-CN.md">开发与测试</a> ·
   <a href="docs/onejev.zh-CN.md">模型与隐私设置</a> ·
   <a href="https://github.com/Jingwei-dev99/MiniSkydive-Jev/issues">反馈问题</a>
 </p>
@@ -62,11 +62,13 @@ Jev 在你的 Mac 上操作，你能看到它打开了哪个窗口、点了哪�
 
 ## 在你的 Mac 上试试
 
-**MiniSkydive-Jev** 目前提供面向 Apple Silicon Mac 的源码开发版。完整桌面体验需要 JevMac 运行时、模型权重，以及支持图片输入的模型服务。
+适用于 **Apple Silicon Mac · macOS 15 或更新版本**。这是源码版，安装后请保留项目目录。首次联网下载约 1.9 GB 模型，另需 Python 和编译依赖。
 
-1. **[试跑中文听写](README.zh-CN.md)**：准备 Apple Silicon Mac、`uv` 和 `ffmpeg`，下载语音模型后，用系统合成语音测试连续识别与断句。无需麦克风、录屏权限或云端 API 密钥。
-2. **[验证 OneJev 路由](README.zh-CN.md#3-验证本地路由并安装桌面端)**：另行准备 JevMac `.runtime` 与 OneJev 权重。先用模拟画面检查分流，不操作真实桌面。
-3. **[安装并启动 Jev](docs/onejev.zh-CN.md#安装与启动-miniskydive-jev)**：配置本机签名、macOS 权限和模型服务。首次体验建议使用不含敏感信息的窗口。
+1. [下载源码 ZIP](https://github.com/Jingwei-dev99/MiniSkydive-Jev/archive/refs/heads/main.zip)，解压到主目录下准备长期保留的位置。
+2. 双击 **`Install-Jev.command`**，或在项目目录运行 `bash Install-Jev.command`。脚本会准备运行环境、OneJev 和语音模型，在登录钥匙串创建或复用本机签名，再编译安装。若提示缺少开发工具，在终端运行 `xcode-select --install`，装好后重试。
+3. 在 Finder 按 `⌘⇧G`，输入 `~/Applications`，打开 **MiniSkydive-Jev**。按需授权屏幕录制、辅助功能和麦克风，在设置中选择 **Local** 语音识别，并配置支持图片输入的模型服务。
+
+可以先在空白窗口试试「现在几点了？」。更新时，完全退出 Jev，更新源码后再次运行同一脚本即可。[安装检查与常见问题 →](docs/onejev.zh-CN.md#安装与启动-miniskydive-jev)
 
 ## 哪些事情在本机完成？
 
