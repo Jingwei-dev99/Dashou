@@ -8,6 +8,7 @@ from skydive_agent.api.skydive_session import MEDIA_HEADER, SkydiveAppSession, s
 from skydive_agent.audio.asr import ASREvent, MockASR, QWEN_NAME
 from skydive_agent.audio.vad import SileroVAD
 from skydive_agent.config import AppConfig, VADConfig
+from skydive_agent.llm.onejev import Decision, Relation, Route
 
 
 def detector():
@@ -157,4 +158,63 @@ def test_cached_final_cannot_overtake_slow_final(tmp_path):
         release.set()
         await asyncio.gather(*app._asr_tasks)
         assert [c.args[0] for c in app._start_task.await_args_list] == ["第一句", "第二句"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("still_running", [False, True])
+def test_pause_decision_transfers_once_to_final_without_early_action(tmp_path, still_running):
+    async def run():
+        app = session(tmp_path)
+        rt = app.runtime
+        rt.cfg.agent.interaction_mode = "enforce"
+        rt.cfg.agent.interaction_preview = rt.cfg.agent.interaction_endpoint = True
+        rt.router = AsyncMock()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def decide(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return Decision(Relation.NEW_TASK, Route.CLOCK)
+
+        rt.router.decide.side_effect = decide
+        rt.asr.text = "现在几点了？"
+        await feed(app, 95, 10)
+        await feed(app, 0, 6)
+        await asyncio.wait_for(entered.wait(), 1)
+        if not still_running:
+            release.set()
+            await app._partial_asr_task
+        app._start_task.assert_not_awaited()
+        await feed(app, 0, 10 if still_running else 6)
+        assert not rt.vad.in_speech
+        release.set()
+        await asyncio.gather(*app._asr_tasks)
+        app._start_task.assert_awaited_once_with(rt.asr.text, source="voice", route_override=Route.CLOCK)
+        rt.router.decide.assert_awaited_once()
+        assert rt.asr.calls == 1
+    asyncio.run(run())
+
+
+def test_new_audio_invalidates_preview_and_keeps_negation(tmp_path):
+    async def run():
+        app = session(tmp_path)
+        rt = app.runtime
+        rt.cfg.agent.interaction_mode = "enforce"
+        rt.cfg.agent.interaction_preview = rt.cfg.agent.interaction_browser = True
+        rt.router = AsyncMock()
+        rt.router.decide.side_effect = [
+            Decision(Relation.NEW_TASK, Route.BROWSER), Decision(Relation.UNCERTAIN)
+        ]
+        rt.asr.text = "打开浏览器"
+        await feed(app, 95, 10)
+        await feed(app, 0, 6)
+        await app._partial_asr_task
+        rt.asr.text = "打开浏览器，不，先别打开。"
+        await feed(app, 95, 10)
+        await feed(app, 0, 6)
+        await app._partial_asr_task
+        await feed(app, 0, 10)
+        await asyncio.gather(*app._asr_tasks)
+        assert rt.router.decide.await_count == 2 and not app.interaction.held
+        app._start_task.assert_not_awaited()
     asyncio.run(run())

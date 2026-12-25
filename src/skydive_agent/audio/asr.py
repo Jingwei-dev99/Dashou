@@ -194,6 +194,17 @@ class LocalSenseVoiceASR:
         return None
 
 
+def _qwen_context(value: str) -> str:
+    """Small, explicitly configured vocabulary, never inferred from speech or screen content."""
+    if not isinstance(value, str):
+        raise ValueError("ASR local_context must be a string")
+    context = " ".join(value.split())
+    # MLX encodes this directly into the system turn, including any special tokens.
+    if len(value) > 512 or "<|" in context or "<asr_text>" in context:
+        raise ValueError("ASR local_context must be at most 512 characters without model delimiters")
+    return context
+
+
 class LocalQwenASR:
     """Jev's offline Metal recognizer. Never downloads weights or sends audio elsewhere."""
 
@@ -228,12 +239,16 @@ class LocalQwenASR:
         print(f"[ASR] Loaded {self.name} on Metal", flush=True)
         return self._session
 
-    def _transcribe_sync(self, pcm: bytes, rate: int) -> str:
+    def _transcribe_sync(self, pcm: bytes, rate: int, language: str | None, context: str) -> str:
         session = self._ensure_loaded_sync()
         audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0
-        lang = self.cfg.language or self.cfg.local_language
-        language = {"zh": "Chinese", "en": "English"}.get(lang, lang or None)
-        return session.transcribe((audio, rate), language=language).text.strip()
+        if not context:
+            return session.transcribe((audio, rate), language=language).text.strip()
+        try:
+            return session.transcribe((audio, rate), language=language, context=context).text.strip()
+        except Exception as exc:
+            # Downstream diagnostics may print exception messages. Never echo a local vocabulary.
+            raise RuntimeError(f"Local Qwen3-ASR decode failed ({type(exc).__name__})") from None
 
     async def prewarm(self) -> None:
         await asyncio.get_running_loop().run_in_executor(self._worker, self._ensure_loaded_sync)
@@ -242,7 +257,13 @@ class LocalQwenASR:
         if len(pcm) < 320:
             return ASREvent("")
         start = time.perf_counter()
-        text = await asyncio.get_running_loop().run_in_executor(self._worker, self._transcribe_sync, pcm, rate)
+        # Snapshot mutable settings before queueing behind a potentially cancelled preview.
+        lang = self.cfg.language or self.cfg.local_language
+        language = {"zh": "Chinese", "en": "English"}.get(lang, lang or None)
+        context = _qwen_context(self.cfg.local_context)
+        text = await asyncio.get_running_loop().run_in_executor(
+            self._worker, self._transcribe_sync, pcm, rate, language, context
+        )
         return ASREvent(text, elapsed_ms=(time.perf_counter() - start) * 1000)
 
     async def aclose(self) -> None:

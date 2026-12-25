@@ -41,9 +41,10 @@ from ..agent.runtime import SkyDiveRuntime, _OVERLAY_VERBS
 from ..audio.asr import LOCAL_ASR_NAMES, ASREvent
 from ..audio.vad import SileroVAD, VADEvent
 from ..context.history_store import HistoryStore
-from ..llm.onejev import OneJevGate
+from ..llm.onejev import OneJevGate, Relation, Route
 from ..llm.realtime_bridge import RealtimeSessionBridge, resolve_realtime_provider
 from ..types import ActionCommand, ActionResult, EngineEvent, ScreenFrame
+from .interaction import Candidate, VoiceInteraction
 
 MEDIA_HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive"}
@@ -349,6 +350,8 @@ class _SkydiveWireExecutor:
     async def execute(self, cmd: ActionCommand, frame: ScreenFrame | None) -> ActionResult:
         t0 = time.perf_counter()
         verb = cmd.verb.lower()
+        if verb not in ("noop", "escalate", "done", "wait"):
+            self._session.interaction.first_dispatch()
 
         if verb in ("noop", "escalate"):
             return ActionResult(command=cmd, ok=True, elapsed_ms=0.0, simulated=(self._session.mode == "dry-run"))
@@ -366,11 +369,22 @@ class _SkydiveWireExecutor:
         if verb == "say":
             text = str(cmd.args.get("text", "")).strip()
             if text:
+                self._session.interaction.remember_reply(text)
                 print(f"[SAY] {text}", flush=True)
                 self._session.mark_fast_said()
                 await self._session.emit("say", text=text)
                 self._session.append_task_note(text)
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=False)
+
+        if verb == "default_browser":
+            if self._session.mode == "dry-run":
+                return ActionResult(command=cmd, ok=True, elapsed_ms=0.0, simulated=True)
+            if (self._session._resolved_target() != "macos" or not self._session.drive_consent
+                    or not self._session.runtime.cfg.agent.interaction_browser):
+                return ActionResult(command=cmd, ok=False, error="browser_not_allowed", elapsed_ms=0.0)
+            await self._session.runtime.wait_for_dispatch()
+            res = await self._local_macos.execute(cmd, None)
+            return res
 
         if verb == "open_app":
             app_name = str(cmd.args.get("text", "")).strip()
@@ -378,6 +392,7 @@ class _SkydiveWireExecutor:
             await self._session.emit("say", text=f"Opening {app_name}")
             if self._session.mode == "dry-run":
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
+            await self._session.runtime.wait_for_dispatch()
             res = await self._local_executor().execute(cmd, frame)
             return res
 
@@ -387,6 +402,7 @@ class _SkydiveWireExecutor:
             await self._session.emit("say", text=f"Opening {url[:60]}")
             if self._session.mode == "dry-run":
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
+            await self._session.runtime.wait_for_dispatch()
             res = await self._local_executor().execute(cmd, frame)
             return res
 
@@ -424,6 +440,7 @@ class _SkydiveWireExecutor:
                     )
             if self._session.mode == "dry-run":
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
+            await self._session.runtime.wait_for_dispatch()
             return await self._local_executor().execute(cmd, use_frame)
 
         # Android phone target (ADB) or headless/WebConsole session without an App ScreenCaptureKit stream:
@@ -452,6 +469,7 @@ class _SkydiveWireExecutor:
                         nx=max(0.0, min(1.0, float(cmd.args["x2"]) / frame.width)),
                         ny=max(0.0, min(1.0, float(cmd.args["y2"]) / frame.height)),
                     )
+            await self._session.runtime.wait_for_dispatch()
             return await self._local_executor().execute(cmd, frame)
 
         use_frame = self._session.latest_app_frame or frame
@@ -504,6 +522,7 @@ class _SkydiveWireExecutor:
                 )
 
         t_dispatch = time.perf_counter()
+        await self._session.runtime.wait_for_dispatch()
         reply = await self._session.request_cmd(cmd_id, item, timeout=30.0)
         ack_ms = round((time.perf_counter() - t_dispatch) * 1000.0, 1)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -521,6 +540,7 @@ class _SkydiveWireExecutor:
             # App ScreenCaptureKit / Accessibility TCC not granted on ad-hoc bundle -> fall back seamlessly to local executor.
             print(f"[EXEC] App returned {err} for `{cmd.raw}`; falling back to local executor", flush=True)
             t_fb0 = time.perf_counter()
+            await self._session.runtime.wait_for_dispatch()
             local_res = await self._local_executor().execute(cmd, frame)
             local_fb_ms = round((time.perf_counter() - t_fb0) * 1000.0, 1)
             ok = local_res.ok
@@ -656,6 +676,7 @@ class SkydiveAppSession:
             router=self._onejev if cfg.agent.onejev_router and not resolve_realtime_provider(cfg.llm) else None,
         )
         self.runtime.on_event(self._on_runtime_event)
+        self.interaction = VoiceInteraction(self)
 
     def _now(self) -> float:
         return round(time.monotonic() - self._t0, 6)
@@ -669,6 +690,10 @@ class SkydiveAppSession:
 
     async def notify_config_updated(self) -> None:
         self._cancel_onejev()
+        if self.interaction.mode == "enforce":
+            self._discard_pending_speech()
+            if not self.runtime._resume_event.is_set():
+                await self.runtime.stop_current(reason="config_change")
         self.runtime.router = self._onejev if self.runtime.cfg.agent.onejev_router and not self._realtime_active() else None
         if self._realtime is not None:
             await self._realtime.on_config_updated()
@@ -934,7 +959,11 @@ class SkydiveAppSession:
                 await self.set_label("Working", detail="Action")
             elif ev.type == "action.emit":
                 verb = str(ev.data.get("verb") or "").lower()
-                print(f"[FAST step={ev.data.get('step')}] {ev.data.get('raw')}", flush=True)
+                if self.interaction.mode != "off":
+                    print(f"[Action] task={self._active_task_id} revision={ev.data.get('revision')} "
+                          f"id={ev.data.get('action_id')} verb={verb} state=queued", flush=True)
+                else:
+                    print(f"[FAST step={ev.data.get('step')}] {ev.data.get('raw')}", flush=True)
                 if self.runtime._state == "watching":
                     if verb == "noop":
                         self._consecutive_watch_noops += 1
@@ -942,6 +971,10 @@ class SkydiveAppSession:
                         self._consecutive_watch_noops = 0
                 if verb != "noop":
                     await self.set_label("Working", detail="Action")
+            elif ev.type == "action.result" and self.interaction.mode != "off":
+                print(f"[Action] task={self._active_task_id} revision={ev.data.get('revision')} "
+                      f"id={ev.data.get('action_id')} ok={ev.data.get('ok')} "
+                      f"simulated={ev.data.get('simulated')} ms={ev.data.get('elapsed_ms')}", flush=True)
             elif ev.type == "reflection.started":
                 await self.set_label("Working", detail="Planning")
             elif ev.type == "history.recalling":
@@ -1020,10 +1053,12 @@ class SkydiveAppSession:
         except Exception:
             pass
 
-    async def _start_task(self, text: str, *, source: str) -> None:
+    async def _start_task(self, text: str, *, source: str, route_override: Route | None = None) -> None:
         goal = text.strip()
         if not goal:
             return
+        if source != "voice" and self.interaction.mode != "off":
+            self._discard_pending_speech()
         self._cancel_onejev()
         self._watch_paused_by_escape = False
         self._consecutive_watch_noops = 0
@@ -1065,6 +1100,7 @@ class SkydiveAppSession:
                 or self.runtime.cfg.agent.dry_run
             )
             and not instant
+            and route_override in (None, Route.VISION)
         ):
             try:
                 await asyncio.wait_for(self._frame_ready.wait(), timeout=0.4)
@@ -1080,7 +1116,11 @@ class SkydiveAppSession:
         self._tasks[tid] = rec
         await self.emit("task.updated", **rec)
         await self.set_label("Working", detail="Action")
-        await self.runtime.submit_text(goal, source=source, wait=False)
+        if route_override is not None:
+            await self.runtime.submit_text(goal, source=source, wait=False,
+                                           route_override=route_override, start_paused=True)
+        else:
+            await self.runtime.submit_text(goal, source=source, wait=False)
 
     def _cancel_partial_asr(self) -> None:
         t = self._partial_asr_task
@@ -1094,10 +1134,12 @@ class SkydiveAppSession:
         self._utterance_gen += 1
         self._cancel_partial_asr()
         self._pause_result = None
+        self.interaction.clear()
         self._ptt_audio.clear()
         self.runtime.vad.reset()
         for task in self._asr_tasks | self._early_dispatch_tasks:
-            task.cancel()
+            if task is not asyncio.current_task():
+                task.cancel()
 
     def _preview_pause(self, event: VADEvent) -> None:
         """Decode locally during silence, with no speculative action or additional remote ASR."""
@@ -1108,7 +1150,7 @@ class SkydiveAppSession:
         self._pause_result = None
         gen = self._utterance_gen
 
-        async def preview() -> None:
+        async def preview() -> Candidate | None:
             try:
                 if getattr(self.runtime.asr, "name", "") not in LOCAL_ASR_NAMES:
                     return  # The user may have changed providers since the task was queued.
@@ -1122,7 +1164,22 @@ class SkydiveAppSession:
                 if not vad.set_pause_endpoint(event.pause_id, wait_ms):
                     return
                 self._pause_result = event.pause_id, result
-                if vad.cfg.streaming_partial and result.text != self._last_partial_text:
+                agent = self.runtime.cfg.agent
+                if (self.interaction.mode == "enforce" and agent.interaction_preview
+                        and self._asr_in_flight == 0):
+                    candidate = await self.interaction.classify(result.text.strip())
+                    if gen != self._utterance_gen:
+                        return candidate  # Owned by the final job only for the same pause_id.
+                    if agent.interaction_endpoint and wait_ms == vad.cfg.hangover_ms:
+                        if candidate.decision.relation == Relation.UNCERTAIN:
+                            wait_ms = max(wait_ms, 864)
+                        elif (candidate.decision.relation == Relation.NEW_TASK
+                              and candidate.decision.route in (Route.CLOCK, Route.DATE)):
+                            wait_ms = min(wait_ms, 384)
+                    vad.set_pause_endpoint(event.pause_id, wait_ms)
+                    return candidate
+                if (self.interaction.mode != "enforce" and vad.cfg.streaming_partial
+                        and result.text != self._last_partial_text):
                     self._last_partial_text = result.text
                     await self.emit("live.transcript", role="user", text=result.text, final=False)
             except Exception as exc:
@@ -1146,6 +1203,8 @@ class SkydiveAppSession:
                 if not partial or _is_voice_filler(partial) or partial == self._last_partial_text:
                     return
                 self._last_partial_text = partial
+                if self.interaction.mode == "enforce":
+                    return
                 print(f"[ASR PARTIAL] {asr_ev.elapsed_ms:.0f}ms -> {partial!r}", flush=True)
                 await self.emit("live.transcript", role="user", text=partial, final=False)
 
@@ -1212,9 +1271,14 @@ class SkydiveAppSession:
         t = asyncio.create_task(_run_partial())
         self._partial_asr_task = t
 
-    def _spawn_asr_job(self, pcm16k: bytes, *, cached: ASREvent | None = None) -> None:
+    def _spawn_asr_job(self, pcm16k: bytes, *, cached: ASREvent | None = None,
+                       ptt: bool = False, speech_end: float | None = None,
+                       prediction: asyncio.Task[Candidate | None] | None = None) -> None:
         self._asr_in_flight += 1
         cancel_gen = self._speech_cancel_gen
+        guarded = self.interaction.mode == "enforce"
+        if guarded:
+            self.interaction.pause()
 
         async def _run() -> None:
             # A cached second sentence must not overtake an earlier slow final decode.
@@ -1228,6 +1292,17 @@ class SkydiveAppSession:
                 if cancel_gen != self._speech_cancel_gen:
                     return
                 transcript = asr_ev.text.strip()
+                if self.interaction.mode != "off":
+                    if transcript and (guarded or not _is_voice_filler(transcript)):
+                        candidate = await prediction if prediction else None
+                        if cancel_gen == self._speech_cancel_gen:
+                            await self.interaction.handle(transcript, asr_ev.elapsed_ms, ptt=ptt,
+                                                          preview=candidate, speech_end=speech_end)
+                    elif not guarded:
+                        self.runtime.set_soft_pause(False)
+                    else:
+                        await self.interaction.recognition_unavailable()
+                    return
                 print(f"[ASR] {asr_ev.elapsed_ms:.0f}ms -> {transcript!r}", flush=True)
                 if transcript and not _is_voice_filler(transcript):
                     self._pending_asr_elapsed_ms = float(asr_ev.elapsed_ms)
@@ -1242,18 +1317,26 @@ class SkydiveAppSession:
             except Exception as exc:
                 if cancel_gen != self._speech_cancel_gen:
                     return
-                self.runtime.set_soft_pause(False)
-                print(f"[ASR ERROR] {exc}", flush=True)
+                if guarded:
+                    await self.interaction.recognition_unavailable()
+                else:
+                    self.runtime.set_soft_pause(False)
+                print(f"[ASR ERROR] {type(exc).__name__}", flush=True)
                 await self.emit(
                     "error",
                     code="audio",
-                    message=f"Voice transcription unavailable: {str(exc)[:100]}",
+                    message=f"Voice transcription unavailable: {type(exc).__name__}",
                 )
-                await self.set_label("Listening" if self.live_on else "Idle")
+                if not guarded:
+                    await self.set_label("Listening" if self.live_on else "Idle")
 
         def done(task: asyncio.Task[Any]) -> None:
+            if prediction and not prediction.done():
+                prediction.cancel()
             self._asr_tasks.discard(task)
             self._asr_in_flight -= 1
+            if guarded:
+                self.interaction.release_if_safe()
 
         task = asyncio.create_task(_run())
         self._asr_tasks.add(task)
@@ -1317,22 +1400,34 @@ class SkydiveAppSession:
                         self._cancel_partial_asr()
                         print(f"[VAD] speech_start prob={ev.speech_prob}", flush=True)
                         # Instantly soft-pause pending GUI clicks (both user tasks and proactive screen watch!)
-                        if self.runtime._state in ("running", "watching"):
+                        if self.interaction.mode == "enforce":
+                            self.interaction.pause()
+                        elif self.runtime._state in ("running", "watching"):
                             self.runtime.set_soft_pause(True)
                         await self.emit("live.activity", who="user", active=True)
                         await self.set_label("Listening")
                     elif ev.kind == "speech_partial":
-                        self._spawn_partial_asr_job(ev.pcm, self._utterance_gen)
+                        if self.interaction.mode != "enforce":
+                            self._spawn_partial_asr_job(ev.pcm, self._utterance_gen)
                     elif ev.kind == "speech_pause":
                         self._preview_pause(ev)
                     elif ev.kind == "speech_end":
+                        speech_end = time.monotonic() - ev.trailing_silence_ms / 1000
                         self._utterance_gen += 1
-                        self._cancel_partial_asr()
                         cached = self._pause_result
+                        prediction = None
+                        if cached and cached[0] == ev.pause_id and self.interaction.mode == "enforce":
+                            # Transfer ownership instead of cancelling a nearly complete local decision.
+                            prediction, self._partial_asr_task = self._partial_asr_task, None
+                        else:
+                            self._cancel_partial_asr()
                         self._pause_result = None
                         print(f"[VAD] speech_end duration={ev.duration_ms:.0f}ms bytes={len(ev.pcm)}", flush=True)
                         await self.emit("live.activity", who="user", active=False)
-                        self._spawn_asr_job(ev.pcm, cached=cached[1] if cached and cached[0] == ev.pause_id else None)
+                        self._spawn_asr_job(
+                            ev.pcm, cached=cached[1] if cached and cached[0] == ev.pause_id else None,
+                            prediction=prediction, speech_end=speech_end,
+                        )
             else:
                 if len(self._ptt_audio) + len(payload) <= 24000 * 2 * 120:
                     self._ptt_audio.extend(payload)
@@ -1418,6 +1513,7 @@ class SkydiveAppSession:
             if "drive_consent" in d:
                 self.drive_consent = d["drive_consent"] is True
                 if not self.drive_consent and self.mode == "drive":
+                    self._discard_pending_speech()
                     await self.runtime.stop_current(reason="drive_consent_revoked")
                     self.mode = "dry-run"
                     self.runtime.cfg.agent.dry_run = True
@@ -1436,7 +1532,7 @@ class SkydiveAppSession:
             self._ptt_audio.clear()
             await self.set_label("Working", detail="Action")
             pcm16k = resample_pcm16(pcm24k, 24000, self.runtime.cfg.vad.sample_rate)
-            self._spawn_asr_job(pcm16k)
+            self._spawn_asr_job(pcm16k, ptt=True)
             return
 
         if etype == "live.start":
@@ -1460,7 +1556,7 @@ class SkydiveAppSession:
             self._discard_pending_speech()
             if self._realtime is not None:
                 await self._realtime.cancel_current(reason="live_stop")
-            if self.runtime._state == "watching":
+            if self.runtime._state == "watching" or not self.runtime._resume_event.is_set():
                 await self.runtime.stop_current(reason="live_stop")
             await self.emit("live.state", on=False)
             await self.set_label("Idle")
@@ -1505,6 +1601,7 @@ class SkydiveAppSession:
             rec = self._tasks.get(tid)
             if not rec:
                 return
+            self._discard_pending_speech()
             await self.runtime.stop_current(reason=etype)
             if etype == "task.activate":
                 await self._start_task(rec["title"], source="task_reactivate")
@@ -1554,7 +1651,7 @@ class SkydiveAppSession:
             return
 
         # Idle proactive screen watch: keep quiet unless Live is ON and change exceeds idle threshold.
-        if not ag.proactive_screen_watch or not self.live_on or self._watch_paused_by_escape:
+        if not ag.proactive_screen_watch or not self.live_on or self._watch_paused_by_escape or self.interaction.held:
             return
         # Adaptive idle backoff: stay at full 0.6s/3% responsiveness whenever user recently spoke/typed
         # or live narration is active (`_consecutive_watch_noops < 3`). After repeated idle `noop`s during
@@ -1617,7 +1714,7 @@ class SkydiveAppSession:
         rt = self.runtime
         return (
             self.live_on and not self._watch_paused_by_escape and rt.cfg.agent.proactive_screen_watch
-            and rt.is_idle and not rt.vad.in_speech and not self._asr_in_flight
+            and rt.is_idle and not rt.vad.in_speech and not self._asr_in_flight and not self.interaction.held
             and not self._realtime_active() and not rt._active_watch_items
             and self._consecutive_watch_noops < 6
             and time.monotonic() - rt.last_action_finished_at >= rt.cfg.agent.watch_post_action_cooldown_s
@@ -1729,7 +1826,7 @@ class SkydiveAppSession:
 
     def _on_global_esc(self, is_double: bool) -> None:
         """Called on the asyncio loop when the user presses physical Esc on macOS."""
-        busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0)
+        busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0) or self.runtime.vad.in_speech or self.interaction.held
         if not busy and not is_double:
             return
         print(f"[ESC] Physical {'double-' if is_double else ''}Esc detected -> stopping immediately", flush=True)
@@ -1788,6 +1885,7 @@ class SkydiveAppSession:
                 await self._realtime.aclose()
                 self._realtime = None
             await self.runtime.aclose()
+            await self.interaction.close()
             if self._onejev:
                 await self._onejev.aclose()
             for fut in self._pending.values():

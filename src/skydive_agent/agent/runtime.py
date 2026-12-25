@@ -58,6 +58,8 @@ def _say(text: str) -> ActionCommand:
 
 
 def _local_command(route: Route, goal: str) -> ActionCommand | None:
+    if route == Route.BROWSER:
+        return ActionCommand("default_browser", {}, "default_browser")
     if route == Route.CLEAR:
         return ActionCommand("clear", {}, "clear")
     if route in (Route.PAGE_UP, Route.PAGE_DOWN):
@@ -127,8 +129,13 @@ class SkyDiveRuntime:
         self._prefill_task: asyncio.Task[None] | None = None
         self._server_len_checked: bool = False
         self._current_goal: str | None = None
+        self.current_route: Route | None = None
         self._state: str = "idle"
         self._cancel_event = asyncio.Event()
+        self._stop_reason = ""
+        self.revision = 0
+        self._action_serial = 0
+        self.pending_action_id: int | None = None
         self._resume_event = asyncio.Event()
         self._resume_event.set()  # set = running; cleared = soft-paused while user is speaking
         self._last_reflection: ReflectionDecision | None = None
@@ -589,6 +596,13 @@ class SkyDiveRuntime:
         else:
             self._resume_event.set()
 
+    async def wait_for_dispatch(self) -> None:
+        """Never turn a long pause into permission to click."""
+        while not self._resume_event.is_set():
+            await self._resume_event.wait()
+        if self._cancel_event.is_set():
+            raise asyncio.CancelledError
+
     def _drop_queued_partial(self) -> None:
         """Forget a queued partial and cancel its re-submission if that has not started a run yet."""
         self._pending_partial_text = None
@@ -597,6 +611,9 @@ class SkyDiveRuntime:
             task.cancel()
 
     async def stop_current(self, reason: str = "user_stop") -> None:
+        self.revision += 1
+        revision = self.revision
+        self._stop_reason = reason
         self._cancel_event.set()
         self._resume_event.set()  # unblock any paused worker so cancellation finishes immediately
         self._drop_queued_partial()
@@ -605,8 +622,11 @@ class SkyDiveRuntime:
             self._state = "stopping"
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        if self.revision != revision:
+            return
         self._active_task = None
         self._current_goal = None
+        self.current_route = None
         if reason in ("user_esc", "user_stop") or reason.startswith("nack:"):
             self._active_watch_items.clear()
         self._state = "idle"
@@ -619,7 +639,30 @@ class SkyDiveRuntime:
                 tag="user_cancelled_notice",
             )
             self.memory.append_assistant("Understood — stopped and will not resume the cancelled task.", tag="user_cancelled_ack")
-        await self._emit("task.stopped", reason=reason)
+        if reason != "voice_revision":
+            await self._emit("task.stopped", reason=reason)
+
+    async def revise_goal(self, update: str, *, correction: bool) -> bool:
+        """Drain old workers before replanning in the same UI task and memory."""
+        goal = self._current_goal
+        route = self.current_route
+        if not goal or self._state != "running" or self.pending_action_id is not None:
+            return False
+        # A follow-up retains OneJev's route. Never promote a local command or
+        # a still-unclassified goal to a screenshot request, or replay a click.
+        if route not in (Route.TEXT, Route.VISION):
+            return False
+        revision = self.revision
+        await self.stop_current(reason="voice_revision")
+        if self.revision != revision + 1:
+            return False
+        label = "纠正（以本次修改为准）" if correction else "补充条件"
+        revised = f"{goal}\n{label}：{update}"
+        if route == Route.VISION:
+            revised += "\n请核对当前界面和执行回执，勿重复已完成的操作。"
+        await self.submit_text(revised, source="voice", wait=False, route_override=route,
+                               start_paused=True)
+        return True
 
     async def submit_text(
         self,
@@ -627,6 +670,8 @@ class SkyDiveRuntime:
         *,
         source: str = "text",
         wait: bool = True,
+        route_override: Route | None = None,
+        start_paused: bool = False,
     ) -> dict[str, Any]:
         goal = text.strip()
         if not goal:
@@ -639,8 +684,11 @@ class SkyDiveRuntime:
         if self._active_task is not None and not self._active_task.done():
             await self.stop_current(reason="superseded_by_new_input")
 
+        self.revision += 1
+        revision = self.revision
+        self._stop_reason = ""
         self._cancel_event.clear()
-        self._resume_event.set()
+        self.set_soft_pause(start_paused)
         self._drop_queued_partial()
         self._early_instant_history.clear()
         self._live_stream_notes.clear()
@@ -648,10 +696,13 @@ class SkyDiveRuntime:
         self._live_stream_event.clear()
         self._live_speech_event.clear()
         self._current_goal = goal
+        self.current_route = route_override
         self._state = "running"
         self.history.log_user_input(goal, source=source)
         await self._emit("input.accepted", source=source, text=goal)
-        self._active_task = asyncio.create_task(self._run_goal(goal, source=source))
+        if self.revision != revision:
+            return {"status": "stopped"}
+        self._active_task = asyncio.create_task(self._run_goal(goal, source=source, route_override=route_override))
         if wait:
             return await self._active_task
         return {"status": "started", "goal": goal, "source": source}
@@ -845,7 +896,7 @@ class SkyDiveRuntime:
         wait: bool = False,
     ) -> dict[str, Any]:
         """Proactively inspect a significant screen change ONLY when idle and user is silent."""
-        if not self.is_idle or self.vad.in_speech:
+        if not self.is_idle or self.vad.in_speech or not self._resume_event.is_set():
             return {"status": "skipped", "reason": "busy_or_speaking"}
 
         if self._prefill_task is not None and not self._prefill_task.done():
@@ -853,8 +904,11 @@ class SkyDiveRuntime:
             await asyncio.gather(self._prefill_task, return_exceptions=True)
             self._prefill_task = None
 
+        if not self.is_idle or self.vad.in_speech or not self._resume_event.is_set():
+            return {"status": "skipped", "reason": "busy_or_speaking"}
+        self.revision += 1
+        self._stop_reason = ""
         self._cancel_event.clear()
-        self._resume_event.set()
         self._current_goal = "[proactive screen watch]"
         self._state = "watching"
         self._active_task = asyncio.create_task(
@@ -935,7 +989,12 @@ class SkyDiveRuntime:
         watch_frame: ScreenFrame | None = None,
         change_ratio: float = 0.0,
         early_partial: bool = False,
+        route_override: Route | None = None,
     ) -> dict[str, Any]:
+        if route_override is not None:
+            # A follow-up may already be queued. Do not capture or send a frame
+            # for the previous turn before the session releases its speech hold.
+            await self.wait_for_dispatch()
         instant_cmd = None
         if self.instant_shortcuts and not proactive_watch and not early_partial:
             instant_cmd = match_instant_request(goal, target=self._resolved_target())
@@ -944,9 +1003,18 @@ class SkyDiveRuntime:
             and source in ("text", "voice") and not instant_cmd
         ) else None
         route = Route.VISION
-        if router:
+        if route_override is not None:
+            route = route_override
+            instant_cmd = _local_command(route, goal)
+        elif router:
             route = await router.route(goal, target=self._resolved_target())
             instant_cmd = _local_command(route, goal)
+        if not proactive_watch and not early_partial:
+            self.current_route = route
+        if route == Route.BROWSER and (
+            not self.cfg.agent.interaction_browser or self._resolved_target() != "macos"
+        ):
+            instant_cmd = _say("未启用本地浏览器操作。")
         text_only = route == Route.TEXT
         single_turn = bool(instant_cmd) or text_only
         partial_verbs = _EARLY_PARTIAL_SAFE_VERBS if self.instant_shortcuts else {"say", "noop"}
@@ -1274,13 +1342,7 @@ class SkyDiveRuntime:
                         cmd = await cmd_queue.get()
                         if cmd is None:
                             return
-                        if not self._resume_event.is_set():
-                            try:
-                                await asyncio.wait_for(self._resume_event.wait(), timeout=6.0)
-                            except TimeoutError:
-                                self._resume_event.set()
-                        if self._cancel_event.is_set():
-                            continue
+                        await self.wait_for_dispatch()
                         if early_partial and cmd.verb.lower() not in partial_verbs:
                             res = ActionResult(
                                 command=cmd,
@@ -1291,7 +1353,10 @@ class SkyDiveRuntime:
                             )
                             step_results.append(res)
                             continue
-                        await self._emit("action.emit", step=step, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
+                        self._action_serial += 1
+                        action_id = self._action_serial
+                        await self._emit("action.emit", step=step, raw=cmd.raw, verb=cmd.verb, args=cmd.args,
+                                         action_id=action_id, revision=self.revision)
                         if cmd.verb == "wait":
                             # Event-driven interruptible wait:
                             # - Wakes immediately (<1ms) when live speech arrives.
@@ -1324,9 +1389,15 @@ class SkyDiveRuntime:
                                 elapsed_ms=(time.perf_counter() - t_w0) * 1000.0,
                             )
                         else:
-                            res = await self.executor.execute(cmd, self._latest_frame)
+                            await self.wait_for_dispatch()
+                            self.pending_action_id = action_id
+                            try:
+                                res = await self.executor.execute(cmd, self._latest_frame)
+                            finally:
+                                self.pending_action_id = None
                         step_results.append(res)
-                        await self._emit("action.result", step=step, **res.to_dict())
+                        await self._emit("action.result", step=step, action_id=action_id,
+                                         revision=self.revision, **res.to_dict())
                         if cmd.verb == "say" and str(cmd.args.get("text", "")).strip():
                             await self._emit("assistant.reply", step=step, source="fast", text=str(cmd.args["text"]).strip())
 
@@ -1357,17 +1428,16 @@ class SkyDiveRuntime:
                                 cmd_queue.put_nowait(cmd)
                     cmd_queue.put_nowait(None)
                     await worker
-                except BaseException:
+                except BaseException as exc:
                     worker.cancel()
                     await asyncio.gather(worker, return_exceptions=True)
                     # Lossless interrupt commit: record already-executed lines so KV cache & action state stay intact!
                     executed_lines = [r.command.raw for r in step_results if r.command.verb != "noop"]
-                    partial_reply = (
-                        "\n".join(executed_lines) + "\n# interrupted by user"
-                        if executed_lines
-                        else "# interrupted by user before any action executed"
-                    )
-                    self.history.log_actions(step, partial_reply, step_results, ttft_ms=self.llm.last_ttft_ms)
+                    cause = self._stop_reason or type(exc).__name__
+                    marker = "interrupted by user" if isinstance(exc, asyncio.CancelledError) else "step failed"
+                    partial_reply = "\n".join([*executed_lines, f"# {marker}: {cause}"])
+                    self.history.log_actions(step, partial_reply, step_results,
+                                             ttft_ms=getattr(self.llm, "last_ttft_ms", None))
                     if not ephemeral_probe or executed_lines:
                         if ephemeral_probe:
                             _commit_ephemeral_user()
@@ -1780,6 +1850,7 @@ class SkyDiveRuntime:
                         else:
                             assert bash_cmd is not None
                             await self._emit("bash.started", step=step, command=bash_cmd)
+                            await self.wait_for_dispatch()
                             bash_res = await run_safe_bash(
                                 bash_cmd,
                                 cwd=self.history.session_dir,
@@ -1881,6 +1952,7 @@ class SkyDiveRuntime:
                             say_text = str(say_cmd.args["text"])
                             await self._emit("assistant.reply", step=step, text=say_text)
                             await self._emit("action.emit", step=step, raw=say_cmd.raw, verb=say_cmd.verb, args=say_cmd.args)
+                            await self.wait_for_dispatch()
                             say_res = await self.executor.execute(say_cmd, post_frame or initial_frame)
                             await self._emit("action.result", step=step, **say_res.to_dict())
                             self.history.log_actions(step, say_cmd.raw, [say_res])
@@ -1935,6 +2007,7 @@ class SkyDiveRuntime:
                 self.last_action_finished_at = time.monotonic()
             self._state = "idle"
             self._current_goal = None
+            self.current_route = None
             queued = self._pending_partial_text
             if early_partial and queued and not self._cancel_event.is_set():
                 self._pending_partial_text = None

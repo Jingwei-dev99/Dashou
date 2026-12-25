@@ -8,6 +8,7 @@ public protocol SkydiveSessionDelegate: AnyObject {
     func sessionDidUpdatePhase(_ phase: AgentPhase, label: String, detail: String?)
     func sessionDidChangeLiveState(_ on: Bool, provider: String?)
     func sessionDidUpdateVoiceActivity(speaking: Bool)
+    func sessionDidReceiveInteraction(_ event: JevInteraction.Event)
     func sessionDidReceiveTranscript(_ text: String, final: Bool)
     func sessionDidReceiveReply(_ text: String)
     func sessionDidReceiveInk(_ instruction: InkDrawInstruction)
@@ -19,6 +20,7 @@ public protocol SkydiveSessionDelegate: AnyObject {
 }
 
 public extension SkydiveSessionDelegate {
+    func sessionDidReceiveInteraction(_ event: JevInteraction.Event) {}
     func sessionDidMoveVirtualCursor(atDisplayPoint point: CGPoint, verb: String) {}
 }
 
@@ -496,6 +498,11 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
         case "live.activity":
             let speaking = (d["active"] as? Bool) ?? false
             notifyMain { $0.sessionDidUpdateVoiceActivity(speaking: speaking) }
+
+        case "interaction.decision", "interaction.metrics":
+            guard MiniSkydiveConstants.isJev, obj["session"] as? String == sessionId,
+                  let event = JevInteraction.Event(type: type, data: d) else { return }
+            notifyMain { $0.sessionDidReceiveInteraction(event) }
 
         case "live.transcript":
             let text = (d["text"] as? String) ?? ""

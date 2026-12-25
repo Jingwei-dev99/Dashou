@@ -57,8 +57,15 @@ model = "FunAudioLLM/SenseVoiceSmall"  # Remote API model only
 api_key_env = "SKYDIVE_ASR_TOKEN"
 language = ""
 local_language = "zh"  # Mandarin first; "" restores automatic language detection.
+local_context = ""  # Optional local Qwen vocabulary, e.g. "OneJev MiniSkydive Hackathon".
 
 [agent]
+# Jev voice: classify relation and route together before dispatch. Without a router this is inactive.
+interaction_mode = "enforce"  # off | shadow (legacy dispatch + observation) | enforce
+onejev_interaction_timeout_s = 1.0  # Shared deadline including a possible stop verification.
+interaction_browser = true   # Enforce only: allow launching the system default HTTPS handler.
+interaction_preview = true   # Reuse pause-time decisions in enforce mode.
+interaction_endpoint = false # Experimental: adjust the current silence using the decision.
 max_steps_per_task = 36
 fast_burst_max_steps = 12
 reflect_mode = "always"  # "always" (verify EVERY real user task with slow model) | "smart"

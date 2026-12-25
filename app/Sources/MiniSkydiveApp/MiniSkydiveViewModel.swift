@@ -33,6 +33,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var bubble: LiveBubble? = nil
     @Published var tasks: [TaskRecord] = []
     @Published var activeTask: TaskRecord? = nil
+    @Published private(set) var interaction = JevInteraction()
 
     // Persisted configuration
     @Published var brainWSURL: String {
@@ -616,6 +617,7 @@ final class MiniSkydiveViewModel: ObservableObject {
 extension MiniSkydiveViewModel: SkydiveSessionDelegate {
     nonisolated func sessionDidChangeConnection(_ status: ConnectionStatus, detail: String?) {
         Task { @MainActor in
+            if MiniSkydiveConstants.isJev { self.interaction = JevInteraction() }
             self.connection = status
             self.connectionNote = (status == .connected) ? nil : detail
             if status == .connected {
@@ -645,6 +647,13 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
     nonisolated func sessionDidUpdateVoiceActivity(speaking: Bool) {
         Task { @MainActor in
             self.isSpeaking = speaking
+        }
+    }
+
+    nonisolated func sessionDidReceiveInteraction(_ event: JevInteraction.Event) {
+        Task { @MainActor in
+            guard self.connection == .connected else { return }
+            self.interaction.receive(event)
         }
     }
 

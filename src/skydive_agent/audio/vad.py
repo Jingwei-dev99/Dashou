@@ -31,6 +31,8 @@ class VADEvent:
     duration_ms: float
     speech_prob: float | None = None
     pause_id: int = 0
+    # Audio time since the last voiced window, not wall time or an endpoint target.
+    trailing_silence_ms: float = 0.0
 
 
 @runtime_checkable
@@ -110,8 +112,8 @@ class EnergyVAD:
             self._silence_ms += dur_ms
             if self._silence_ms >= self.cfg.hangover_ms:
                 full = bytes(self._utterance)
+                events.append(VADEvent("speech_end", full, total_ms, trailing_silence_ms=self._silence_ms))
                 self.reset()
-                events.append(VADEvent("speech_end", full, total_ms))
             else:
                 events.append(VADEvent("speech_chunk", chunk, dur_ms))
         return events
@@ -122,8 +124,9 @@ class EnergyVAD:
             return []
         full = bytes(self._utterance)
         total_ms = len(full) / self._bytes_per_ms
+        end = VADEvent("speech_end", full, total_ms, trailing_silence_ms=self._silence_ms)
         self.reset()
-        return [VADEvent("speech_end", full, total_ms)]
+        return [end]
 
 
 def _locate_silero_onnx(explicit_path: str = "") -> Path:
@@ -310,6 +313,7 @@ class SileroVAD:
                 self._silence_ms += self._window_ms
                 if self._silence_ms >= self._end_ms:
                     full = bytes(self._utterance)
+                    events.append(VADEvent("speech_end", full, total_ms, prob, self._pause_id, self._silence_ms))
                     self._in_speech = False
                     self._voiced_ms = 0.0
                     self._silence_ms = 0.0
@@ -318,13 +322,13 @@ class SileroVAD:
                     self._utterance.clear()
                     if self._scorer is not None:
                         self._scorer.reset_states()
-                    events.append(VADEvent("speech_end", full, total_ms, prob, self._pause_id))
                     self._pause_id = 0
                     self._end_ms = self.cfg.hangover_ms
                 elif self.cfg.adaptive_endpoint and not self._pause_id and self._silence_ms >= 192:
                     self._pause_seq += 1
                     self._pause_id = self._pause_seq
-                    events.append(VADEvent("speech_pause", bytes(self._utterance), total_ms, prob, self._pause_id))
+                    events.append(VADEvent("speech_pause", bytes(self._utterance), total_ms, prob,
+                                           self._pause_id, self._silence_ms))
                 else:
                     events.append(VADEvent("speech_chunk", win, self._window_ms, prob))
         return events
@@ -337,8 +341,9 @@ class SileroVAD:
             self._utterance.extend(self._pending)
         full = bytes(self._utterance)
         total_ms = len(full) / self._bytes_per_ms
+        end = VADEvent("speech_end", full, total_ms, trailing_silence_ms=self._silence_ms)
         self.reset()
-        return [VADEvent("speech_end", full, total_ms)]
+        return [end]
 
 
 def make_vad(cfg: VADConfig | None = None) -> StreamingVAD:

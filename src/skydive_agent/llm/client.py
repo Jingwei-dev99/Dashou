@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..config import LLMConfig, sanitize_api_token, sanitize_ascii_field
+from .request_metrics import model_extensions, on_model_request
 
 
 def _ensure_loopback_no_proxy() -> None:
@@ -71,6 +72,10 @@ class UnifiedDualModeLLM:
         self._client = http_client or httpx.AsyncClient(
             timeout=httpx.Timeout(cfg.timeout_s, connect=10.0),
         )
+        # Session clients share the same pool; install the stateless hook only once.
+        hooks = self._client.event_hooks["request"]
+        if on_model_request not in hooks:
+            hooks.append(on_model_request)
         self.last_usage: dict[str, Any] = {}
         self.last_ttft_ms: float | None = None
         self._dedup_checked: bool = False
@@ -187,6 +192,12 @@ class UnifiedDualModeLLM:
         base = sanitize_ascii_field(self.cfg.base_url).rstrip("/")
         return f"{base}/chat/completions"
 
+    async def _post_model(self, payload: dict[str, Any]) -> httpx.Response:
+        return await self._client.post(
+            self._endpoint(), headers=self._headers(), json=payload,
+            extensions=model_extensions(payload["messages"]),
+        )
+
     def _supports_template_kwargs(self) -> bool:
         d = (self.cfg.dialect or "").strip().lower()
         u = (self.cfg.base_url or "").strip().lower()
@@ -250,7 +261,10 @@ class UnifiedDualModeLLM:
             payload = self.build_fast_action_payload(wire_msgs)
             yielded_any = False
             try:
-                async with self._client.stream("POST", self._endpoint(), headers=self._headers(), json=payload) as resp:
+                async with self._client.stream(
+                    "POST", self._endpoint(), headers=self._headers(), json=payload,
+                    extensions=model_extensions(wire_msgs),
+                ) as resp:
                     if resp.status_code == 409 and attempt == 0:
                         raw_err = await resp.aread()
                         try:
@@ -308,7 +322,7 @@ class UnifiedDualModeLLM:
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_low_reflect_payload(wire_msgs)
             try:
-                resp = await self._client.post(self._endpoint(), headers=self._headers(), json=payload)
+                resp = await self._post_model(payload)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
                 if self._activate_fallback(type(exc).__name__):
                     force_keys = None
@@ -356,7 +370,7 @@ class UnifiedDualModeLLM:
             rescue_payload.pop("stream_options", None)
             rescue_payload["max_tokens"] = 512
             rescue_payload["response_format"] = {"type": "json_object"}
-            r2 = await self._client.post(self._endpoint(), headers=self._headers(), json=rescue_payload)
+            r2 = await self._post_model(rescue_payload)
             if r2.status_code < 400:
                 c2 = r2.json().get("choices") or []
                 m2 = c2[0].get("message") if c2 else {}
@@ -385,7 +399,7 @@ class UnifiedDualModeLLM:
         req_msgs, newly_sent = self._compress_images(req_msgs)
 
         async def _send(payload: dict[str, Any]) -> None:
-            resp = await self._client.post(self._endpoint(), headers=self._headers(), json=payload)
+            resp = await self._post_model(payload)
             if resp.status_code >= 400:
                 raise RuntimeError(f"Prefill HTTP {resp.status_code}: {resp.text[:200]}")
 

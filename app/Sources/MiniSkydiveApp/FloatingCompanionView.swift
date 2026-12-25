@@ -691,6 +691,25 @@ struct FloatingCompanionView: View {
                 .padding(.leading, 4)
             }
 
+            if MiniSkydiveConstants.isJev, vm.connection == .connected, let decision = vm.interaction.decision {
+                let score = decision.confidence.map { String(format: "%.3f", $0) } ?? "—"
+                let asr = decision.asrMS.map { String(format: "%.0f ms", $0) } ?? "—"
+                let elapsed = decision.elapsedMS.map { String(format: "%.0f ms", $0) } ?? "—"
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(decision.summary) · \(decision.reason)")
+                    Text("\(decision.relation) · \(decision.route) · 得分 \(score) · 识别 \(asr) · 判断 \(elapsed)")
+                    if let metrics = vm.interaction.metrics {
+                        Text("本轮外发尝试：请求 \(metrics.requests) 次，图片 \(metrics.images) 张")
+                    } else {
+                        Text("本轮外发尝试：暂无统计")
+                    }
+                }
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                Divider()
+            }
+
             if let active = vm.activeTask {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 7) {

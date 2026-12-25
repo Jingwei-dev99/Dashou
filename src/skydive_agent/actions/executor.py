@@ -255,6 +255,9 @@ class MacOSExecutor:
                 ms = max(0, min(2_000, int(cmd.args.get("ms", 200))))
                 await asyncio.sleep(ms / 1000.0)
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+            if verb == "default_browser":
+                await self._open_default_browser()
+                return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
             if verb == "open_app":
                 await self._open_app(str(cmd.args.get("text", "")))
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
@@ -282,6 +285,25 @@ class MacOSExecutor:
                 elapsed_ms=(time.perf_counter() - t0) * 1000.0,
                 simulated=False,
             )
+
+    async def _open_default_browser(self) -> None:
+        from AppKit import NSWorkspace
+        from Foundation import NSURL
+
+        workspace = NSWorkspace.sharedWorkspace()
+        # Resolve the HTTPS handler locally; never navigate to the lookup URL.
+        app = workspace.URLForApplicationToOpenURL_(NSURL.URLWithString_("https://example.invalid/"))
+        if not app or not app.isFileURL() or app.pathExtension() != "app":
+            raise RuntimeError("无法确定系统默认浏览器")
+        proc = await asyncio.create_subprocess_exec("/usr/bin/open", "-a", str(app.path()))
+        if await proc.wait():
+            raise RuntimeError("默认浏览器启动失败")
+        for _ in range(20):
+            front = workspace.frontmostApplication()
+            if front and front.bundleURL() == app:
+                return
+            await asyncio.sleep(0.075)
+        raise RuntimeError("已请求打开浏览器，但未确认前台窗口")
 
     async def _open_app(self, raw_name: str) -> None:
         resolved = resolve_app_name(raw_name)

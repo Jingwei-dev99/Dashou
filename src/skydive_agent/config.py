@@ -137,6 +137,7 @@ class ASRConfig:
     language: str = ""
     timeout_s: float = 15.0
     local_language: str = ""  # Local engines only; leave empty to auto-detect.
+    local_context: str = ""
     local_engine: str = "sensevoice"
 
     def api_key(self) -> str | None:
@@ -178,6 +179,11 @@ class AgentConfig:
     onejev_router: bool = True
     onejev_route_threshold: float = 0.90
     onejev_route_timeout_s: float = 0.35
+    interaction_mode: str = "off"
+    onejev_interaction_timeout_s: float = 1.0
+    interaction_browser: bool = False
+    interaction_preview: bool = False
+    interaction_endpoint: bool = False
     instant_shortcuts: bool = True  # Legacy command matcher for non-Jev editions only.
     active_stream_min_interval_s: float = 0.12
     active_stream_min_change_ratio: float = 0.012
@@ -237,6 +243,9 @@ def _load_local_env(env_path: Path) -> None:
 def load_config(path: str | Path | None = None) -> AppConfig:
     cfg = AppConfig()
     jev_edition = sys.platform == "darwin" and os.environ.get("SKYDIVE_JEV_EDITION") == "1"
+    if jev_edition:
+        # Older configs may omit the key. Explicit file/env overrides still win.
+        cfg.agent.interaction_mode = "enforce"
     if path is not None:
         p = Path(path).expanduser().resolve()
         in_app_bundle = ".app/Contents/" in p.as_posix()
@@ -305,6 +314,19 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         cfg.agent.dry_run = v.lower() in {"1", "true", "yes", "on"}
     if v := os.environ.get("SKYDIVE_ONEJEV_PORT"):
         cfg.agent.onejev_port = int(v)
+    if v := os.environ.get("SKYDIVE_INTERACTION_MODE"):
+        cfg.agent.interaction_mode = v
+    if cfg.agent.interaction_mode not in ("off", "shadow", "enforce"):
+        raise ValueError("interaction_mode must be off, shadow or enforce")
+    if (type(cfg.agent.onejev_interaction_timeout_s) not in (int, float)
+            or not 0 < cfg.agent.onejev_interaction_timeout_s <= 2):
+        raise ValueError("onejev_interaction_timeout_s must be in (0, 2] seconds")
+    if not all(type(flag) is bool for flag in (
+        cfg.agent.interaction_browser, cfg.agent.interaction_preview, cfg.agent.interaction_endpoint,
+    )):
+        raise ValueError("Interaction feature flags must be booleans")
+    if not isinstance(cfg.asr.local_context, str) or len(cfg.asr.local_context) > 512:
+        raise ValueError("local_context must be a short string (at most 512 characters)")
     if type(cfg.agent.onejev_port) is not int or not 0 <= cfg.agent.onejev_port <= 65535:
         raise ValueError("onejev_port must be 0 (off) or a local TCP port")
     if not 0 < cfg.agent.onejev_threshold < 1 or not 0 < cfg.agent.onejev_timeout_s <= 10:

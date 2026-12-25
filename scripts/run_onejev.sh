@@ -10,8 +10,8 @@ app="$HOME/Applications/MiniSkydive-Jev.app"
 if [[ -z "$runtime" && -s "$support/onejev-runtime" ]]; then
     runtime="$(<"$support/onejev-runtime")"
 fi
-if [[ "$mode" != bench && "$mode" != app && "$mode" != brain ]] || [[ ! -d "$runtime" ]]; then
-    echo "Usage: bash scripts/run_onejev.sh bench|app [/path/to/JevMac/.runtime]" >&2
+if [[ "$mode" != bench && "$mode" != app && "$mode" != trial && "$mode" != brain ]] || [[ ! -d "$runtime" ]]; then
+    echo "Usage: bash scripts/run_onejev.sh bench|app|trial [/path/to/JevMac/.runtime]" >&2
     exit 2
 fi
 runtime="$(cd "$runtime" && pwd)"
@@ -20,10 +20,19 @@ if [[ ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 || port == 8790 || po
     echo "Invalid OneJev port: $port" >&2
     exit 2
 fi
-if [[ "$mode" == app ]]; then
+if [[ "$mode" == app || "$mode" == trial ]]; then
     if [[ ! -x "$app/Contents/MacOS/MiniSkydive-Jev" ]]; then
         echo "Run bash app/scripts/install_jev.sh first (see docs/onejev.zh-CN.md)." >&2
         exit 1
+    fi
+    # trial: legacy alias; normal app launch already defaults to enforce.
+    if [[ "$mode" == trial ]]; then
+        if pgrep -x MiniSkydive-Jev >/dev/null || nc -z 127.0.0.1 8792; then
+            echo "请先完全退出 Jev，再启动。" >&2
+            exit 1
+        fi
+        exec open --env "ONEJEV_RUNTIME=$runtime" --env "SKYDIVE_ONEJEV_PORT=$port" \
+            --env "SKYDIVE_INTERACTION_MODE=enforce" "$app"
     fi
     exec open --env "ONEJEV_RUNTIME=$runtime" --env "SKYDIVE_ONEJEV_PORT=$port" "$app"
 fi

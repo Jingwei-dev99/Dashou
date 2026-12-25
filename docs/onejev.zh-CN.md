@@ -1,5 +1,42 @@
 # OneJev 本地智能路由（macOS）
 
+## OneJev 统一语音判断（2026-12-25）
+
+适用 Jev 版 Local 语音和 HTTP 模型。普通启动默认使用 `[agent].interaction_mode = "enforce"`，无需 `trial`。每句最终转写由本机 OneJev 的 `decide()` 结合上下文判断是否回应、与原任务的关系和新任务的执行路径。新任务直接复用该路径，不再并行运行旧语音路由。停止或部分报时请求可能由同一模型再做一次语义复核。原生实时音视频不经此入口。
+
+回退时将 `config.toml` 的 `interaction_mode` 改为 `"shadow"` 并完全退出重开；此时判断只记录，**旧流程仍会执行，可能向配置的模型发送转写、历史和截图**。`off` 关闭联合判断，保留旧路由。`SKYDIVE_INTERACTION_MODE` 可显式覆盖配置；兼容入口 `trial` 强制本次使用 `enforce`。关闭 OneJev 路由时联合判断也会停用。
+
+语音判断不弹出决策卡片，也不需要点击继续或取消。活动记录里只读显示上一轮的识别耗时、判断耗时、关系、路径、分数、处置及外发统计。计数是非本机模型的发送尝试，包含重试，不含本机 OneJev、ASR、独立后台任务或浏览器流量；不是计费凭证。`[Interaction]`、`[Interaction HTTP]` 和 `[Action]` 日志记录元数据。已接受任务的原有历史、截图和其他运行日志仍可能包含敏感内容。
+
+### 生效模式下的行为
+
+- 检测到语音先冻结待执行的桌面操作。中间转写不写进活动任务，也不提前调用视觉模型。最终判定为无关对话时先检查前台应用和画面；有明显变化则维持暂停。模型无法仅凭文字可靠辨认说话者。
+- 补充或纠正沿用原任务编号和原路由：纯文字仍只发文字，视觉任务结合当前画面与回执重新规划。本地单步操作、路径尚未确定或等待回执时，不自动重放，也不升级为视觉请求。已提交给系统的动作不可撤回。
+- 取消候选会再次判断是否是直接停止指令，避免把转述当成命令。**需要立即停下时按 Esc**，双 Esc 关闭连续监听。遇到不确定、识别异常或模型超时，空闲时跳过本轮；有任务时冻结旧操作，仍监听下一句。明确的补充或纠正会重新规划，新任务可替换旧任务，取消可结束任务。沉默或闲聊不会放行已冻结的操作。
+- 默认浏览器操作通过 macOS 查找系统 HTTPS 处理程序并验证前台应用，不传入网址。`interaction_browser = false` 可停用。指定其他浏览器、搜索网页或多步骤操作不等同于单独启动默认浏览器。此版本不保证任意应用都能在本机解析。
+- `onejev_interaction_timeout_s = 1.0` 是交互决策总预算（包含停止复核），与原路由的 350 ms 限时分开。`interaction_preview = true` 在停顿时本地预判，只复用相同停顿、转写、前台和任务版本的结果。`interaction_endpoint = false` 默认不试验语义收句；开启后需同时启用预判，可能延长不确定句尾或缩短已确认的报时、日期请求。
+- `[asr].local_context` 可选填简短的本机专名提示，如 `"OneJev MiniSkydive Hackathon"`，默认空。不会读取屏幕自动造词表或对转写做强制替换。配置变更需重启。
+
+### 离线复测
+
+先退出桌面端，使用已准备好的运行时。在两个终端中分别从仓库根目录启动模型与执行评估；结束后在第一个终端按 Ctrl+C。
+
+```bash
+# 终端一
+SKYDIVE_ONEJEV_PORT=19791 bash scripts/serve_onejev.sh /path/to/JevMac/.runtime
+```
+
+```bash
+# 终端二
+.venv/bin/python scripts/eval_jev_admission.py --port 19791
+.venv/bin/python scripts/bench_interaction.py --port 19791 --split validation
+.venv/bin/python scripts/bench_speech.py --compare-context
+```
+
+前两项用合成转写调用本机模型，不读麦克风、不执行动作；最后一项用合成语音对比固定词表，单独运行即可。详见[优化方案与实测进展](jev-interaction-plan.zh-CN.md)。
+
+## 原有路由（键盘输入及回退模式）
+
 Jev 版的 MiniSkydive 桌面会话在本机用 OneJev 1.6 0.8B 对完整请求分类。不再按固定句式匹配快捷动作，也不先用正则猜测意图。以下为 HTTP 模型路径；原生实时音视频和进行中的显式监控不走这个分类器。
 
 - **本地语义分类**：同一请求中，`choice` 从完整意图集合选一类，`veto` 独立判断是否应拒绝单步操作。分类置信度默认至少 0.90；执行翻页、清除标注还要求目标为 macOS 且否决分数低于 0.30。Harness 只把受支持的类别转成单次上下翻页、清除助手标注、查询本地时间或日期。模型不能直接提供命令、坐标或授权决定。
@@ -76,6 +113,6 @@ bash app/scripts/install_jev.sh
 ## 行为与配置
 
 - `SKYDIVE_ONEJEV_PORT` 或 `config.toml` 的 `[agent].onejev_port`：0 为关闭（默认）。一键脚本设为 8791。只向 `127.0.0.1` 请求 `/v1/systemone`，不走环境代理，不跟随重定向。已有 qev 时可只给 MiniSkydive 后端设置端口，无需重复启动。
-- 在仓库 `config.toml` 的 `[agent]` 下设置 `onejev_router = false` 并重启后端即可只保留空闲观察过滤。请求路由默认开启，`onejev_route_threshold = 0.90`，`onejev_route_timeout_s = 0.35`（单次判断）。输入不确定或本地判断失败时，**完整用户请求会回到原视觉流程，可能携带画面和历史**；未完成的回答保留原复核策略。日志中搜索 `[OneJev route]` 可看到检查类别、分数、耗时或错误类别。
+- 在仓库 `config.toml` 的 `[agent]` 下设置 `onejev_router = false` 并重启后端即可只保留空闲观察过滤。请求路由默认开启，`onejev_route_threshold = 0.90`。默认语音联合判断超时后不放行该轮。键盘和回退模式的 `route()` 采用 `onejev_route_timeout_s = 0.35`，输入不确定或本地判断失败时，**可能携带画面和历史进入视觉流程**。日志中 `[Interaction]` 记录联合判断，`[OneJev route]` 记录旧路由或辅助检查。
 - 空闲观察用 `[agent].onejev_threshold` 默认 0.65，两个分数取最大值。`[agent].onejev_timeout_s` 默认 1.5 秒。超时、无效响应或本地服务异常均跳过本次主动唤醒，不因故障转发。独立回放使用代码默认值，不读取 `.env.local`。
 - 空闲观察仍受 `proactive_screen_watch`、Live、语音、Esc、动作冷却、变化比例和退避限制。默认上游间隔 0.6 秒、变化率 3%；小面积或短时变化可能根本不进入分类器。每个会话最多一个推理请求和一个最新待判帧。局部测试图片未缩小；大图提交给 OneJev 前最长边缩至 960，放行后仍给上游原帧。
